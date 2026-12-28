@@ -1,0 +1,217 @@
+import json
+import os
+import subprocess
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+SWIFT_SOURCE = Path(__file__).resolve().parent / "macos_speech.swift"
+DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "data" / "bin" / "operator-speech"
+
+
+@dataclass(frozen=True)
+class VoiceEvent:
+    type: str
+    text: str = ""
+    rms: float = 0.0
+    code: str = ""
+    message: str = ""
+    raw: dict[str, Any] | None = None
+
+
+def ensure_speech_helper(
+    *,
+    source: Path = SWIFT_SOURCE,
+    binary: Path = DEFAULT_BINARY,
+) -> Path:
+    """Compile the native macOS Swift speech helper if missing or older than source."""
+    if not source.exists():
+        raise FileNotFoundError(f"Swift speech helper source missing: {source}")
+
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    needs_build = (
+        not binary.exists()
+        or binary.stat().st_mtime < source.stat().st_mtime
+    )
+    if needs_build:
+        proc = subprocess.run(
+            [
+                "swiftc",
+                "-O",
+                str(source),
+                "-o",
+                str(binary),
+                "-framework",
+                "AVFoundation",
+                "-framework",
+                "Speech",
+                "-framework",
+                "Foundation",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to compile macOS speech helper: {proc.stderr.strip()}"
+            )
+    return binary
+
+
+def parse_ndjson_event(line: str) -> VoiceEvent | None:
+    """Parse one NDJSON line emitted by operator-speech."""
+    stripped = line.strip()
+    if not stripped:
+        return None
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    etype = str(payload.get("type", ""))
+    return VoiceEvent(
+        type=etype,
+        text=str(payload.get("text", "")),
+        rms=float(payload.get("rms", 0.0) or 0.0),
+        code=str(payload.get("code", "")),
+        message=str(payload.get("message", "")),
+        raw=payload,
+    )
+
+
+class MacOSSpeechRecognizer:
+    """Streams live mic RMS levels, partial transcripts, and final text via Apple Speech."""
+
+    def __init__(
+        self,
+        *,
+        locale: str = "en-US",
+        silence_seconds: float = 1.6,
+        max_seconds: float = 25.0,
+        on_device_only: bool = False,
+        binary_path: Path | None = None,
+    ) -> None:
+        self.locale = locale
+        self.silence_seconds = silence_seconds
+        self.max_seconds = max_seconds
+        self.on_device_only = on_device_only
+        self._binary_path = binary_path
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+
+    def _get_binary(self) -> Path:
+        if self._binary_path is not None:
+            return self._binary_path
+        env_bin = os.getenv("OPERATOR_SPEECH_BIN", "").strip()
+        if env_bin and Path(env_bin).exists():
+            return Path(env_bin)
+        return ensure_speech_helper()
+
+    def check_status(self) -> dict[str, Any]:
+        """Query macOS microphone, Speech Recognition auth, and on-device support."""
+        try:
+            binary = self._get_binary()
+            proc = subprocess.run(
+                [str(binary), "status", "--locale", self.locale],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            for line in proc.stdout.splitlines():
+                ev = parse_ndjson_event(line)
+                if ev is not None and ev.raw is not None:
+                    return ev.raw
+            return {
+                "type": "status",
+                "error": proc.stderr.strip() or "No status output from speech helper.",
+            }
+        except Exception as exc:
+            return {"type": "status", "error": str(exc)}
+
+    def listen(
+        self,
+        *,
+        on_event: Callable[[VoiceEvent], None],
+        hands_free: bool = True,
+    ) -> str:
+        """Start listening and stream events until auto-silence or stop() is called."""
+        binary = self._get_binary()
+        silence = self.silence_seconds if hands_free else 0.0
+        cmd = [
+            str(binary),
+            "listen",
+            "--locale",
+            self.locale,
+            "--silence",
+            str(silence),
+            "--max-seconds",
+            str(self.max_seconds),
+        ]
+        if self.on_device_only:
+            cmd.append("--on-device-only")
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        with self._lock:
+            self._proc = proc
+
+        final_text = ""
+        last_partial = ""
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                ev = parse_ndjson_event(raw_line)
+                if ev is None:
+                    continue
+                if ev.type == "partial" and ev.text:
+                    last_partial = ev.text
+                elif ev.type == "final":
+                    final_text = ev.text
+                on_event(ev)
+            proc.wait(timeout=5)
+        finally:
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+
+        return (final_text or last_partial).strip()
+
+    def stop(self) -> None:
+        """Gracefully finalize recording (Push-to-Talk release)."""
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write("stop\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+
+    def cancel(self) -> None:
+        """Immediately abort recording without emitting a final transcript."""
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write("cancel\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
