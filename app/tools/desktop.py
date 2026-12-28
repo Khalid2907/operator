@@ -11,6 +11,8 @@ from app.tools.filesystem import _resolve_safe_path
 from app.tools.registry import ToolRegistry, ToolSpec
 
 _SAFE_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,80}$")
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_LSAPPINFO_NAME_RE = re.compile(r'-"([^"]+)"')
 MAX_CLIPBOARD_CHARS = 10_000
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -66,6 +68,21 @@ class SendNotificationArgs(BaseModel):
     message: str = Field(..., min_length=1, max_length=500, description="Notification body text")
 
 
+class PingHostArgs(BaseModel):
+    host: str = Field(
+        default="8.8.8.8",
+        min_length=1,
+        max_length=253,
+        description="Hostname or IPv4 address to ping (e.g. '8.8.8.8' or 'google.com').",
+    )
+    count: int = Field(
+        default=3,
+        ge=1,
+        le=5,
+        description="Number of ping packets to send (1 to 5).",
+    )
+
+
 class SetClipboardArgs(BaseModel):
     text: str = Field(
         ...,
@@ -99,17 +116,33 @@ def register_desktop_tools(
         return proc.stdout.strip()
 
     def list_running_apps() -> list[str]:
-        script = (
-            'tell application "System Events" to get name of every '
-            "application process whose background only is false"
-        )
-        proc = runner(["osascript", "-e", script], timeout=10)
+        # Use lsappinfo (instant, no macOS System Events Automation prompt hang)
+        proc = runner(["lsappinfo", "visibleProcessList"], timeout=10)
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr.strip() or "Failed to list running macOS apps.")
         raw = proc.stdout.strip()
         if not raw:
             return []
+        matches = _LSAPPINFO_NAME_RE.findall(raw)
+        if matches:
+            return [name.replace("_", " ") for name in matches]
         return [item.strip() for item in raw.split(",") if item.strip()]
+
+    def ping_host(host: str = "8.8.8.8", count: int = 3) -> str:
+        clean_host = host.strip()
+        if not _SAFE_HOST_RE.match(clean_host) or clean_host.startswith("-"):
+            raise ValueError(f"Invalid hostname or IP address: '{host}'.")
+        proc = runner(["ping", "-c", str(count), "-W", "2000", clean_host], timeout=15)
+        output = (proc.stdout or proc.stderr).strip()
+        if proc.returncode != 0:
+            raise RuntimeError(output or f"Ping to '{clean_host}' failed.")
+        return output
+
+    def get_network_info() -> str:
+        proc = runner(["scutil", "--nwi"], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to query network info.")
+        return proc.stdout.strip()
 
     def take_screenshot(filename: str = "") -> dict[str, Any]:
         rel_name = filename.strip()
@@ -182,6 +215,24 @@ def register_desktop_tools(
             description="Capture a macOS screenshot and save it as a PNG inside the workspace.",
             args_model=TakeScreenshotArgs,
             handler=take_screenshot,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="ping_host",
+            description="Ping a hostname or IPv4 address (1-5 packets) to test network connectivity.",
+            args_model=PingHostArgs,
+            handler=ping_host,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="get_network_info",
+            description="Inspect active macOS network interfaces, IP addresses, and reachability via scutil.",
+            args_model=EmptyDesktopArgs,
+            handler=get_network_info,
             risk_level="safe",
         )
     )

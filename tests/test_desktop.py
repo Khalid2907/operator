@@ -121,6 +121,26 @@ class TestDesktopTools(unittest.TestCase):
             self.assertEqual(runner.calls[-1]["cmd"], ["pbcopy"])
             self.assertEqual(runner.calls[-1]["input_text"], "hello clipboard")
 
+    def test_ping_host_and_network_info(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeRunner(stdout="3 packets transmitted, 3 packets received\n")
+            registry = ToolRegistry()
+            register_desktop_tools(registry, Path(tmp), runner=runner)
+            perms = PermissionChecker()
+
+            ok_ping = registry.execute("ping_host", {"host": "8.8.8.8", "count": 2}, perms)
+            self.assertTrue(ok_ping["ok"])
+            self.assertEqual(runner.calls[-1]["cmd"], ["ping", "-c", "2", "-W", "2000", "8.8.8.8"])
+
+            bad_ping = registry.execute("ping_host", {"host": "8.8.8.8; ls", "count": 2}, perms)
+            self.assertFalse(bad_ping["ok"])
+            self.assertIn("Invalid hostname", bad_ping["error"])
+
+            runner.stdout = "en0 : address : 192.168.1.10\n"
+            net = registry.execute("get_network_info", {}, perms)
+            self.assertTrue(net["ok"])
+            self.assertIn("192.168.1.10", net["result"])
+
 
 if __name__ == "__main__":
     unittest.main()
