@@ -13,23 +13,24 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 
 ### Environment Verified
 - Python `3.14.10` in `.venv` (`~/khalid-ai/operator`)
-- Installed packages: `requests`, `pydantic`, `python-dotenv` (frozen in `requirements.txt`)
+- Installed packages: `requests`, `pydantic`, `python-dotenv`, `PySide6`
 - Local Ollama models verified via API: `qwen3.5:4b`, `qwen3.5:2b`, `qwen3.5:9b`, `deepseek-coder-v2:latest`
 
+---
+
+## 2026-12-28 — Phases 2–10 Complete (OPERATOR v1.0)
+
 ### Modules Implemented
-- `.env.example`: `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT`.
-- `app/llm/ollama_client.py`: Added `chat_messages(messages, *, think=None)` for full message history (`system`/`user`/`assistant`/`tool`) and kept `chat()` as a single-turn wrapper.
-- `app/main.py`: Interactive multi-turn CLI with `SYSTEM_PROMPT`, `load_dotenv()`, in-memory `history`, `reset`, and `exit`/`quit`.
+- **Phase 2 (Planning):** `app/llm/schemas.py` (`PlanStep`, `ExecutionPlan`), `app/llm/prompts.py`, `app/agent/planner.py` using Ollama structured JSON output (`format` + `think=False`).
+- **Phase 3 (Tool-Calling & Security):** `app/security/permissions.py` (`PermissionChecker` with `safe` / `approval_required` / `blocked` + pluggable `approval_handler` for CLI or UI), `app/tools/registry.py` (`ToolRegistry` with Pydantic validation and Ollama tool schema export).
+- **Phase 4 (Filesystem):** `app/tools/filesystem.py` — 5 sandboxed tools (`list_directory`, `read_file`, `search_files`, `create_file`, `move_file`) with strict path-traversal and symlink-escape protection.
+- **Phase 5 (Browser):** `app/tools/browser.py` — read-only `fetch_webpage` and `extract_links` with SSRF protection (blocks private/loopback IPs and non-HTTP schemes), HTML stripping, and untrusted-content warnings.
+- **Phase 6 (Orchestration & Auditing):** `app/agent/orchestrator.py` (plan-then-execute loop, duplicate failed-call loop guard, max-step guard, live event callback), `app/storage/database.py` (SQLite `tasks` and `tool_events` audit log).
+- **Phase 7 (macOS Desktop):** `app/tools/desktop.py` — safe inspection (`get_active_app`, `list_running_apps`, sandboxed `take_screenshot`) and approval-gated actions (`open_application`, `send_notification`, `set_clipboard`) using fixed argv lists with zero arbitrary shell execution.
+- **Phase 8 (Memory & RAG):** `app/agent/memory.py` (SQLite key-value preference store + tools), `app/rag/embeddings.py` (Ollama `/api/embed` + deterministic offline `LocalHashEmbedder` + cosine similarity), `app/rag/retrieval.py` (`KnowledgeBase` chunking, SQLite vector persistence, and semantic search tools).
+- **Phase 9 (Desktop UI):** `app/ui/window.py` — PySide6 dark-mode control center (`python -m app.main --ui`) with Agent Workspace, live Execution Monitor, thread-safe Approval Center (`ApprovalBridge`), SQLite Task History viewer, and Settings/RAG controls.
+- **Phase 10 (Testing & Evaluation):** 26 offline unit tests (`tests/test_core.py`, `tests/test_browser.py`, `tests/test_desktop.py`, `tests/test_memory_rag.py`) and benchmark scorecard harness (`tests/eval_suite.py`).
 
-### Concepts Covered
-- HTTP `POST /api/chat` vs `GET` for sending JSON payloads
-- Message roles (`system`, `user`, `assistant`) and multi-turn context management
-- RAG overview (chunking → embeddings → vector DB → retrieval → grounded answer) vs fine-tuning
-
-### Verification Pending
-- Run `cp .env.example .env && python -m app.main`, verify multi-turn recall and `reset`, and record latency for `qwen3.5:4b`.
-
-### Next Up (Phase 2 — Intelligence Layer)
-- Create `app/llm/schemas.py` with Pydantic models for structured task plans (`PlanStep`, `ExecutionPlan`).
-- Create `app/llm/prompts.py` for versioned system/planner prompts.
-- Implement `app/agent/planner.py` using Ollama's structured JSON output (`format` schema) + Pydantic validation.
+### Verification Results
+- `python -m unittest discover -s tests -p "test_*.py" -v`: **26/26 passed** (0.011s)
+- `python -m tests.eval_suite`: **7/7 benchmark cases**, 100% task completion, 100% tool selection, 100% verification, **0 unauthorized actions**, 1/1 failure recovery.
