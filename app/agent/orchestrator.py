@@ -1,11 +1,10 @@
 import json
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
-from app.llm.ollama_client import OllamaClient
 from app.llm.schemas import ExecutionPlan
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
@@ -14,12 +13,25 @@ from app.tools.registry import ToolRegistry
 EventCallback = Callable[[dict[str, Any]], None]
 
 
+class ChatClient(Protocol):
+    model: str
+
+    def chat_messages(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        think: bool | None = None,
+        format: str | dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]: ...
+
+
 class Orchestrator:
     """Runs plan-then-execute with observe -> think -> act -> verify and auditing."""
 
     def __init__(
         self,
-        client: OllamaClient,
+        client: ChatClient,
         registry: ToolRegistry,
         permissions: PermissionChecker,
         system_prompt: str,
