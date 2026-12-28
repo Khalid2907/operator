@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="OPERATOR.app"
+INSTALL_DIR="${1:-/Applications}"
+APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}"
+CONTENTS_DIR="${APP_BUNDLE}/Contents"
+MACOS_DIR="${CONTENTS_DIR}/MacOS"
+
+echo "Installing ${APP_NAME} to ${APP_BUNDLE}..."
+mkdir -p "${MACOS_DIR}"
+
+cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>OPERATOR</string>
+    <key>CFBundleDisplayName</key>
+    <string>OPERATOR</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.khalid.operator</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleExecutable</key>
+    <string>OPERATOR</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OPERATOR needs Automation access to inspect active apps and send notifications when approved.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>OPERATOR needs Location access on macOS to read Wi-Fi network SSIDs when requested.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>OPERATOR needs Screen Recording access to capture workspace screenshots when requested.</string>
+</dict>
+</plist>
+PLIST
+
+cat > "${MACOS_DIR}/OPERATOR" <<LAUNCHER
+#!/usr/bin/env bash
+set -euo pipefail
+cd "${PROJECT_DIR}"
+exec "${PROJECT_DIR}/.venv/bin/python" -m app.main --ui
+LAUNCHER
+
+chmod +x "${MACOS_DIR}/OPERATOR"
+echo "Installed: ${APP_BUNDLE}"
