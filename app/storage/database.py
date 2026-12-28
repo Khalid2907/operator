@@ -1,0 +1,157 @@
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class TaskStore:
+    """SQLite persistence for task runs and security audit events."""
+
+    def __init__(self, db_path: Path | str = "data/operator.db") -> None:
+        self.db_path = Path(db_path)
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self._conn.execute("PRAGMA foreign_keys = ON;")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                goal TEXT NOT NULL,
+                model TEXT NOT NULL,
+                plan_json TEXT,
+                status TEXT NOT NULL,
+                final_answer TEXT,
+                total_steps INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tool_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                step_number INTEGER NOT NULL,
+                tool_name TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                risk_level TEXT,
+                decision TEXT,
+                ok INTEGER NOT NULL,
+                result_json TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+            """
+        )
+        self._conn.commit()
+
+    def start_task(
+        self,
+        goal: str,
+        model: str,
+        plan_json: str | None = None,
+    ) -> int:
+        cursor = self._conn.execute(
+            """
+            INSERT INTO tasks (goal, model, plan_json, status, created_at)
+            VALUES (?, ?, ?, 'running', ?)
+            """,
+            (goal, model, plan_json, _utc_now_iso()),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid)
+
+    def log_tool_event(
+        self,
+        *,
+        task_id: int,
+        step_number: int,
+        tool_name: str,
+        arguments: dict[str, Any],
+        risk_level: str | None,
+        decision: str | None,
+        ok: bool,
+        result: Any,
+        duration_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO tool_events (
+                task_id, step_number, tool_name, arguments_json,
+                risk_level, decision, ok, result_json, duration_ms, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                step_number,
+                tool_name,
+                json.dumps(arguments, ensure_ascii=False),
+                risk_level,
+                decision,
+                1 if ok else 0,
+                json.dumps(result, ensure_ascii=False, default=str),
+                duration_ms,
+                _utc_now_iso(),
+            ),
+        )
+        self._conn.commit()
+
+    def finish_task(
+        self,
+        *,
+        task_id: int,
+        status: str,
+        final_answer: str,
+        total_steps: int,
+        duration_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?, final_answer = ?, total_steps = ?, duration_ms = ?
+            WHERE id = ?
+            """,
+            (status, final_answer, total_steps, duration_ms, task_id),
+        )
+        self._conn.commit()
+
+    def get_recent_tasks(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, goal, model, status, total_steps, duration_ms, created_at
+            FROM tasks
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_task_events(self, task_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, task_id, step_number, tool_name, arguments_json,
+                   risk_level, decision, ok, result_json, duration_ms, created_at
+            FROM tool_events
+            WHERE task_id = ?
+            ORDER BY id ASC
+            """,
+            (task_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def close(self) -> None:
+        self._conn.close()
