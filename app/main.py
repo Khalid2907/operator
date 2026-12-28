@@ -113,10 +113,10 @@ def run_cli() -> None:
     agent: Orchestrator = rt["agent"]
 
     print(
-        f"OPERATOR v1.0 ready (model: {rt['model']}, workspace: {rt['workspace'].resolve()}).\n"
+        f"OPERATOR v2.0 ready (model: {rt['model']}, workspace: {rt['workspace'].resolve()}).\n"
         f"Audit DB: {rt['db_path'].resolve()}\n"
         f"Registered tools ({len(registry.list_tools())}): {', '.join(registry.list_tools())}\n"
-        "Type 'history' to see past tasks, 'index' to index workspace docs, or 'exit' to quit.\n"
+        "Type 'voice' to speak a command, 'history' for past tasks, 'index' to index docs, or 'exit' to quit.\n"
     )
 
     try:
@@ -142,6 +142,36 @@ def run_cli() -> None:
                     f"({stats['chunks_indexed']} chunks).\n"
                 )
                 continue
+            if goal.lower() == "voice":
+                from app.voice.stt import MacOSSpeechRecognizer
+                from app.voice.tts import VoiceSpeaker
+
+                recognizer = MacOSSpeechRecognizer()
+                speaker = VoiceSpeaker(enabled=True)
+                print("Listening… speak now (stops automatically on pause).")
+                transcript = recognizer.listen(
+                    on_event=lambda ev: (
+                        print(f"\rHeard: {ev.text}", end="", flush=True)
+                        if ev.type == "partial"
+                        else None
+                    ),
+                    hands_free=True,
+                )
+                print()
+                if not transcript:
+                    print("No speech detected.\n")
+                    speaker.close()
+                    continue
+                print(f"You (voice): {transcript}")
+                try:
+                    answer = agent.run(transcript)
+                    print(f"\nOPERATOR:\n{answer}\n")
+                    speaker.speak(answer)
+                except Exception as exc:
+                    print(f"\n[Error] {exc}\n")
+                finally:
+                    speaker.close()
+                continue
 
             try:
                 answer = agent.run(goal)
@@ -155,18 +185,23 @@ def run_cli() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OPERATOR v1.0 — Local AI Desktop Agent")
+    parser = argparse.ArgumentParser(description="OPERATOR v2.0 — Voice & Local AI Desktop Agent")
     parser.add_argument(
         "--ui",
         action="store_true",
-        help="Launch the PySide6 desktop application instead of the CLI.",
+        help="Launch the PySide6 desktop control center and floating voice HUD.",
+    )
+    parser.add_argument(
+        "--hud",
+        action="store_true",
+        help="Launch directly into the Skydive-style floating voice HUD pill.",
     )
     args = parser.parse_args()
 
-    if args.ui:
+    if args.ui or args.hud:
         from app.ui.window import launch_desktop_ui
 
-        launch_desktop_ui()
+        launch_desktop_ui(hud_only=args.hud)
     else:
         run_cli()
 

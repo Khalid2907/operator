@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -29,6 +32,10 @@ from PySide6.QtWidgets import (
 from app.main import build_runtime
 from app.security.permissions import PermissionChecker
 from app.ui.markdown_render import markdown_to_html
+from app.ui.voice_hud import FloatingVoiceHUD
+from app.voice.commands import is_stop_command, parse_voice_approval
+from app.voice.stt import MacOSSpeechRecognizer, VoiceEvent
+from app.voice.tts import VoiceSpeaker, list_available_voices
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -56,7 +63,7 @@ QTabBar::tab:selected {
     color: #ffffff;
     font-weight: 600;
 }
-QTextEdit, QLineEdit, QComboBox, QTableWidget {
+QTextEdit, QLineEdit, QComboBox, QSpinBox, QTableWidget {
     background-color: #0d0f14;
     border: 1px solid #2a3040;
     border-radius: 8px;
@@ -85,6 +92,14 @@ QPushButton:disabled {
     background-color: #2a3040;
     color: #6b7280;
 }
+QPushButton#talkMainBtn {
+    background-color: #10b981;
+    color: #062118;
+}
+QPushButton#talkMainBtn:hover {
+    background-color: #059669;
+    color: #ffffff;
+}
 QPushButton#dangerBtn {
     background-color: #dc2626;
 }
@@ -112,7 +127,6 @@ def _format_monitor_result(outcome: dict[str, Any]) -> str:
     """Render a tool outcome cleanly for the Execution Monitor (no giant single-line JSON)."""
     result = outcome.get("result") if outcome.get("ok") else outcome.get("error")
     if isinstance(result, dict):
-        # Compact summary if it holds a large list (e.g. scan_wifi_networks)
         if isinstance(result.get("networks"), list):
             preview = {
                 "count": result.get("count", len(result["networks"])),
@@ -179,23 +193,96 @@ class AgentWorker(QThread):
             self.failed.emit(str(exc))
 
 
-class OperatorMainWindow(QMainWindow):
-    """OPERATOR v1.0 PySide6 Desktop Control Center."""
+class VoiceListenerWorker(QThread):
+    """Streams live RMS audio levels and partial/final transcripts off the UI thread."""
 
-    def __init__(self) -> None:
+    ready = Signal(str, bool)
+    level_updated = Signal(float)
+    partial_transcript = Signal(str)
+    final_transcript = Signal(str)
+    voice_error = Signal(str)
+
+    def __init__(
+        self,
+        recognizer: MacOSSpeechRecognizer,
+        *,
+        hands_free: bool = True,
+    ) -> None:
         super().__init__()
-        self.setWindowTitle("OPERATOR v1.0 — Local AI Agent Control Center")
-        self.resize(1120, 740)
+        self.recognizer = recognizer
+        self.hands_free = hands_free
+
+    def run(self) -> None:
+        error_seen = False
+
+        def _on_event(ev: VoiceEvent) -> None:
+            nonlocal error_seen
+            if ev.type == "ready":
+                on_device = bool((ev.raw or {}).get("on_device", False))
+                locale = str((ev.raw or {}).get("locale", self.recognizer.locale))
+                self.ready.emit(locale, on_device)
+            elif ev.type == "level":
+                self.level_updated.emit(ev.rms)
+            elif ev.type == "partial":
+                self.partial_transcript.emit(ev.text)
+            elif ev.type == "error":
+                error_seen = True
+                self.voice_error.emit(ev.message or "Speech recognition error.")
+
+        try:
+            text = self.recognizer.listen(on_event=_on_event, hands_free=self.hands_free)
+            if not error_seen:
+                self.final_transcript.emit(text)
+        except Exception as exc:
+            self.voice_error.emit(str(exc))
+
+    def stop_gracefully(self) -> None:
+        self.recognizer.stop()
+
+    def cancel_immediately(self) -> None:
+        self.recognizer.cancel()
+
+
+class SpeakerSignalBridge(QObject):
+    speaking_changed = Signal(bool)
+
+
+class OperatorMainWindow(QMainWindow):
+    """OPERATOR v2.0 PySide6 Voice & Local AI Agent Control Center."""
+
+    def __init__(self, *, show_hud: bool = False) -> None:
+        super().__init__()
+        self.setWindowTitle("OPERATOR v2.0 — Voice & Local AI Agent Control Center")
+        self.resize(1160, 760)
 
         self.approval_bridge = ApprovalBridge()
         self.approval_bridge.approval_requested.connect(self._on_approval_requested)
 
+        self.speaker_bridge = SpeakerSignalBridge()
+        self.speaker_bridge.speaking_changed.connect(self._on_speaking_changed)
+
+        self.speaker = VoiceSpeaker(
+            enabled=True,
+            voice="Samantha",
+            rate_wpm=195,
+            on_state_change=self.speaker_bridge.speaking_changed.emit,
+        )
+        self.recognizer = MacOSSpeechRecognizer(locale="en-US", silence_seconds=1.6)
+        self._auto_send_voice = True
+        self._pending_approval = False
+
         self._worker: AgentWorker | None = None
+        self._voice_worker: VoiceListenerWorker | None = None
         self._rt: dict[str, Any] = {}
         self._init_runtime()
         self._build_ui()
+        self._init_hud()
+        self._init_shortcuts()
         self._refresh_history()
         self._refresh_settings_info()
+
+        if show_hud:
+            self.hud.show()
 
     def _init_runtime(
         self,
@@ -229,6 +316,26 @@ class OperatorMainWindow(QMainWindow):
         if self._worker is not None:
             self._worker.event_emitted.emit(event)
 
+    def _init_hud(self) -> None:
+        self.hud = FloatingVoiceHUD()
+        self.hud.talk_toggled.connect(self._on_talk_toggled)
+        self.hud.stop_requested.connect(self._on_interrupt)
+        self.hud.mute_toggled.connect(self._on_mute_toggled)
+        self.hud.open_window_requested.connect(self._bring_to_front)
+        self.hud.approval_decided.connect(self._resolve_approval)
+
+    def _init_shortcuts(self) -> None:
+        talk_shortcut = QShortcut(QKeySequence("Ctrl+Space"), self)
+        talk_shortcut.activated.connect(self._on_talk_toggled)
+
+        esc_shortcut = QShortcut(QKeySequence("Escape"), self)
+        esc_shortcut.activated.connect(self._on_interrupt)
+
+    def _bring_to_front(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def _build_ui(self) -> None:
         central = QWidget()
         root_layout = QVBoxLayout(central)
@@ -237,16 +344,29 @@ class OperatorMainWindow(QMainWindow):
 
         # Header
         header = QHBoxLayout()
-        title = QLabel("OPERATOR v1.0")
+        title = QLabel("OPERATOR v2.0")
         title.setStyleSheet("font-size: 18px; font-weight: 700; color: #ffffff;")
+
         self.status_label = QLabel(f"Ready • Model: {self._rt['model']}")
         self.status_label.setStyleSheet("color: #60a5fa; font-weight: 500;")
+
+        self.hud_btn = QPushButton("Floating Voice HUD")
+        self.hud_btn.setObjectName("secondaryBtn")
+        self.hud_btn.clicked.connect(self._toggle_hud)
+
+        self.mute_btn = QPushButton("Voice: On")
+        self.mute_btn.setObjectName("secondaryBtn")
+        self.mute_btn.clicked.connect(self._on_mute_toggled)
+
         header.addWidget(title)
-        header.addStretch()
+        header.addSpacing(12)
         header.addWidget(self.status_label)
+        header.addStretch()
+        header.addWidget(self.mute_btn)
+        header.addWidget(self.hud_btn)
         root_layout.addLayout(header)
 
-        # Main tabs matching the v1.0 specification
+        # Main tabs
         self.tabs = QTabWidget()
         self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self.tabs.setUsesScrollButtons(False)
@@ -254,7 +374,7 @@ class OperatorMainWindow(QMainWindow):
         self.tabs.addTab(self._build_workspace_tab(), "Workspace")
         self.tabs.addTab(self._build_approval_tab(), "Approval Center")
         self.tabs.addTab(self._build_history_tab(), "Task History")
-        self.tabs.addTab(self._build_settings_tab(), "Settings & RAG")
+        self.tabs.addTab(self._build_settings_tab(), "Settings & Voice")
         root_layout.addWidget(self.tabs)
 
         self.setCentralWidget(central)
@@ -265,34 +385,40 @@ class OperatorMainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left: Chat transcript
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.addWidget(QLabel("Agent Workspace"))
         self.chat_view = QTextEdit()
         self.chat_view.setReadOnly(True)
-        self.chat_view.setPlaceholderText("Enter a task below to start OPERATOR...")
+        self.chat_view.setPlaceholderText(
+            "Type a task or click Talk (Ctrl+Space) to speak directly to OPERATOR v2…"
+        )
         left_layout.addWidget(self.chat_view)
 
-        # Right: Execution monitor (Plan + live tool events)
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.addWidget(QLabel("Execution Monitor (Plan & Tool Calls)"))
         self.monitor_view = QTextEdit()
         self.monitor_view.setReadOnly(True)
-        self.monitor_view.setPlaceholderText("Execution plan and tool audit events appear here.")
+        self.monitor_view.setPlaceholderText(
+            "Execution plan and tool audit events appear here."
+        )
         right_layout.addWidget(self.monitor_view)
 
         splitter.addWidget(left)
         splitter.addWidget(right)
-        splitter.setSizes([600, 480])
+        splitter.setSizes([640, 480])
         layout.addWidget(splitter)
 
-        # Input bar
         input_row = QHBoxLayout()
+        self.talk_btn = QPushButton("Talk")
+        self.talk_btn.setObjectName("talkMainBtn")
+        self.talk_btn.setToolTip("Start/stop voice input (Ctrl+Space). Esc interrupts.")
+        self.talk_btn.clicked.connect(self._on_talk_toggled)
+
         self.prompt_input = QLineEdit()
         self.prompt_input.setPlaceholderText(
-            "Ask OPERATOR to organize workspace files, research a URL, inspect macOS apps, or search your docs..."
+            "Speak or type a command — organize files, scan Wi-Fi, inspect apps, search docs…"
         )
         self.prompt_input.returnPressed.connect(self._on_send_clicked)
 
@@ -303,6 +429,7 @@ class OperatorMainWindow(QMainWindow):
         self.clear_btn.setObjectName("secondaryBtn")
         self.clear_btn.clicked.connect(self._on_clear_clicked)
 
+        input_row.addWidget(self.talk_btn)
         input_row.addWidget(self.prompt_input)
         input_row.addWidget(self.send_btn)
         input_row.addWidget(self.clear_btn)
@@ -314,7 +441,8 @@ class OperatorMainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
         layout.addWidget(
             QLabel(
-                "Sensitive operations require explicit human approval before Python executes them."
+                "Sensitive operations require explicit approval before Python executes them. "
+                "You can click Approve/Deny here, on the Floating Voice HUD, or say 'approve'/'deny' via Talk."
             )
         )
 
@@ -324,7 +452,9 @@ class OperatorMainWindow(QMainWindow):
 
         self.approval_details = QTextEdit()
         self.approval_details.setReadOnly(True)
-        self.approval_details.setPlaceholderText("Pending tool name and arguments will appear here.")
+        self.approval_details.setPlaceholderText(
+            "Pending tool name and arguments will appear here."
+        )
         layout.addWidget(self.approval_details)
 
         btn_row = QHBoxLayout()
@@ -401,9 +531,40 @@ class OperatorMainWindow(QMainWindow):
         self.url_input = QLineEdit(self._rt["base_url"])
         self.workspace_input = QLineEdit(str(self._rt["workspace"]))
 
+        # Voice controls
+        self.tts_checkbox = QCheckBox("Speak OPERATOR replies aloud (macOS on-device voice)")
+        self.tts_checkbox.setChecked(self.speaker.enabled)
+
+        self.hands_free_checkbox = QCheckBox(
+            "Hands-free auto-send after pause (uncheck for manual stop)"
+        )
+        self.hands_free_checkbox.setChecked(self._auto_send_voice)
+
+        self.locale_combo = QComboBox()
+        self.locale_combo.setEditable(True)
+        self.locale_combo.addItems(["en-US", "en-GB", "ar-EG", "ar-SA"])
+        self.locale_combo.setCurrentText(self.recognizer.locale)
+
+        self.voice_combo = QComboBox()
+        voices = list_available_voices()
+        self.voice_combo.addItems(voices)
+        if "Samantha" in voices:
+            self.voice_combo.setCurrentText("Samantha")
+
+        self.rate_spin = QSpinBox()
+        self.rate_spin.setRange(120, 300)
+        self.rate_spin.setSingleStep(10)
+        self.rate_spin.setValue(self.speaker.rate_wpm)
+        self.rate_spin.setSuffix(" wpm")
+
         form.addRow("Ollama Model:", self.model_combo)
         form.addRow("Ollama Base URL:", self.url_input)
         form.addRow("Workspace Folder:", self.workspace_input)
+        form.addRow("Voice Replies:", self.tts_checkbox)
+        form.addRow("Voice Mode:", self.hands_free_checkbox)
+        form.addRow("Speech Language:", self.locale_combo)
+        form.addRow("TTS Voice:", self.voice_combo)
+        form.addRow("Speech Rate:", self.rate_spin)
         layout.addLayout(form)
 
         actions = QHBoxLayout()
@@ -414,8 +575,13 @@ class OperatorMainWindow(QMainWindow):
         index_btn.setObjectName("secondaryBtn")
         index_btn.clicked.connect(self._on_index_docs)
 
+        check_voice_btn = QPushButton("Check Voice Readiness")
+        check_voice_btn.setObjectName("secondaryBtn")
+        check_voice_btn.clicked.connect(self._on_check_voice_readiness)
+
         actions.addWidget(apply_btn)
         actions.addWidget(index_btn)
+        actions.addWidget(check_voice_btn)
         actions.addStretch()
         layout.addLayout(actions)
 
@@ -424,11 +590,138 @@ class OperatorMainWindow(QMainWindow):
         layout.addWidget(self.settings_info)
         return tab
 
+    # --- Voice & HUD Control ---
+
+    def _toggle_hud(self) -> None:
+        if self.hud.isVisible():
+            self.hud.hide()
+        else:
+            self.hud.show()
+            self.hud.raise_()
+
+    def _on_mute_toggled(self) -> None:
+        new_enabled = not self.speaker.enabled
+        self.speaker.configure(enabled=new_enabled)
+        self.tts_checkbox.setChecked(new_enabled)
+        self.mute_btn.setText("Voice: On" if new_enabled else "Voice: Muted")
+        self.hud.set_muted(not new_enabled)
+
+    def _on_interrupt(self) -> None:
+        """Immediate Skydive-style barge-in: silence TTS and stop active listening."""
+        self.speaker.stop()
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            self._voice_worker.cancel_immediately()
+            self._set_listening_ui(False)
+            self.hud.set_voice_state("idle", "Interrupted.")
+            self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+
+    def _on_talk_toggled(self) -> None:
+        # Barge-in: clicking Talk while OPERATOR is speaking immediately silences it
+        if self.speaker.is_speaking:
+            self.speaker.stop()
+
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            self._voice_worker.stop_gracefully()
+            self.talk_btn.setText("Finishing…")
+            return
+
+        if self._worker is not None and self._worker.isRunning() and not self._pending_approval:
+            self.hud.set_voice_state("thinking", "Wait for current task or approve action.")
+            return
+
+        self._set_listening_ui(True)
+        self.hud.set_voice_state("listening", "Listening… speak now")
+        self.status_label.setText(f"Listening ({self.recognizer.locale})…")
+
+        self._voice_worker = VoiceListenerWorker(
+            self.recognizer,
+            hands_free=self._auto_send_voice,
+        )
+        self._voice_worker.ready.connect(self._on_voice_ready)
+        self._voice_worker.level_updated.connect(self.hud.set_level)
+        self._voice_worker.partial_transcript.connect(self._on_voice_partial)
+        self._voice_worker.final_transcript.connect(self._on_voice_final)
+        self._voice_worker.voice_error.connect(self._on_voice_error)
+        self._voice_worker.start()
+
+    def _set_listening_ui(self, listening: bool) -> None:
+        if listening:
+            self.talk_btn.setText("Stop")
+            self.talk_btn.setObjectName("dangerBtn")
+        else:
+            self.talk_btn.setText("Talk")
+            self.talk_btn.setObjectName("talkMainBtn")
+        self.talk_btn.style().unpolish(self.talk_btn)
+        self.talk_btn.style().polish(self.talk_btn)
+
+    def _on_voice_ready(self, locale: str, on_device: bool) -> None:
+        mode = "on-device" if on_device else "Apple speech"
+        self.status_label.setText(f"Listening ({locale}, {mode})…")
+
+    def _on_voice_partial(self, text: str) -> None:
+        self.prompt_input.setText(text)
+        self.hud.set_voice_state("listening", text)
+
+    def _on_voice_final(self, text: str) -> None:
+        self._set_listening_ui(False)
+        cleaned = text.strip()
+        if not cleaned:
+            self.hud.set_voice_state("idle", "Didn't catch anything — click Talk to try again.")
+            self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+            return
+
+        # Spoken approval handling while an approval gate is waiting
+        if self._pending_approval:
+            decision = parse_voice_approval(cleaned)
+            if decision == "approve":
+                self._resolve_approval(True)
+                return
+            if decision == "deny":
+                self._resolve_approval(False)
+                return
+            self.hud.set_voice_state(
+                "approval",
+                f"Heard '{cleaned}' — say 'approve' or 'deny', or click a button.",
+            )
+            return
+
+        if is_stop_command(cleaned):
+            self.speaker.stop()
+            self.hud.set_voice_state("idle", "Stopped.")
+            self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+            return
+
+        self.prompt_input.setText(cleaned)
+        if self._auto_send_voice:
+            self._on_send_clicked()
+        else:
+            self.hud.set_voice_state("idle", f"Ready to run: {cleaned}")
+            self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+
+    def _on_voice_error(self, message: str) -> None:
+        self._set_listening_ui(False)
+        self.hud.set_voice_state("error", message)
+        self.status_label.setText("Voice Error")
+        self.monitor_view.append(
+            f"<div style='color:#fca5a5; margin:4px 0;'><b>[VOICE ERROR]</b> {html.escape(message)}</div>"
+        )
+
+    def _on_speaking_changed(self, speaking: bool) -> None:
+        if speaking:
+            self.hud.set_voice_state("speaking", "Speaking response…")
+        elif not self._pending_approval and (
+            self._worker is None or not self._worker.isRunning()
+        ):
+            self.hud.set_voice_state("idle", "Click Talk or press Ctrl+Space to speak…")
+
+    # --- Task Execution ---
+
     def _on_send_clicked(self) -> None:
         goal = self.prompt_input.text().strip()
         if not goal or (self._worker is not None and self._worker.isRunning()):
             return
 
+        self.speaker.stop()
         self.prompt_input.clear()
         safe_goal = html.escape(goal)
         self.chat_view.append(
@@ -445,6 +738,7 @@ class OperatorMainWindow(QMainWindow):
         )
         self.send_btn.setEnabled(False)
         self.status_label.setText(f"Running… • Model: {self._rt['model']}")
+        self.hud.set_voice_state("thinking", goal)
 
         self._worker = AgentWorker(self._rt["agent"], goal)
         self._worker.event_emitted.connect(self._on_agent_event)
@@ -474,8 +768,10 @@ class OperatorMainWindow(QMainWindow):
             )
         elif etype == "tool_call":
             step = event.get("step")
-            tool = html.escape(str(event.get("tool", "")))
+            tool_raw = str(event.get("tool", ""))
+            tool = html.escape(tool_raw)
             args_pretty = html.escape(json.dumps(event.get("args", {}), ensure_ascii=False))
+            self.hud.set_voice_state("thinking", f"Running {tool_raw}…")
             self.monitor_view.append(
                 "<div style='margin:6px 0 2px 0; font-size:12px;'>"
                 f"<span style='background:#1e293b; color:#93c5fd; padding:2px 6px; border-radius:4px; font-weight:600;'>Step {step}</span> "
@@ -517,6 +813,11 @@ class OperatorMainWindow(QMainWindow):
         self._refresh_history()
         self._refresh_settings_info()
 
+        if self.speaker.enabled:
+            self.speaker.speak(answer)
+        else:
+            self.hud.set_voice_state("idle", "Done. Click Talk to continue.")
+
     def _on_agent_failed(self, error: str) -> None:
         safe_err = html.escape(error)
         self.chat_view.append(
@@ -529,16 +830,28 @@ class OperatorMainWindow(QMainWindow):
         )
         self.send_btn.setEnabled(True)
         self.status_label.setText(f"Error • Model: {self._rt['model']}")
+        self.hud.set_voice_state("error", error)
         self._refresh_history()
 
     def _on_approval_requested(self, tool_name: str, args_json: str) -> None:
+        self._pending_approval = True
         self.approval_status.setText(f"APPROVAL REQUIRED: {tool_name}")
         self.approval_details.setPlainText(f"Tool: {tool_name}\n\nArguments:\n{args_json}")
         self.approve_btn.setEnabled(True)
         self.deny_btn.setEnabled(True)
         self.tabs.setCurrentIndex(1)
+        self.hud.set_voice_state("approval", f"Allow {tool_name}?")
+        if self.speaker.enabled:
+            self.speaker.speak(
+                f"Approval required to run {tool_name.replace('_', ' ')}. "
+                "Click approve or deny, or click talk and say approve."
+            )
 
     def _resolve_approval(self, approved: bool) -> None:
+        if not self._pending_approval:
+            return
+        self._pending_approval = False
+        self.speaker.stop()
         label = "APPROVED" if approved else "DENIED"
         self.approval_log.append(f"[{label}] {self.approval_status.text()}")
         self.approval_status.setText("No pending approval requests.")
@@ -546,6 +859,7 @@ class OperatorMainWindow(QMainWindow):
         self.approve_btn.setEnabled(False)
         self.deny_btn.setEnabled(False)
         self.tabs.setCurrentIndex(0)
+        self.hud.set_voice_state("thinking", f"Action {label.lower()}.")
         self.approval_bridge.resolve(approved)
 
     def _refresh_history(self) -> None:
@@ -598,9 +912,18 @@ class OperatorMainWindow(QMainWindow):
             base_url=self.url_input.text().strip() or "http://localhost:11434",
             workspace=Path(self.workspace_input.text().strip() or "workspace"),
         )
+        self._auto_send_voice = self.hands_free_checkbox.isChecked()
+        self.recognizer.locale = self.locale_combo.currentText().strip() or "en-US"
+        self.speaker.configure(
+            enabled=self.tts_checkbox.isChecked(),
+            voice=self.voice_combo.currentText(),
+            rate_wpm=self.rate_spin.value(),
+        )
+        self.mute_btn.setText("Voice: On" if self.speaker.enabled else "Voice: Muted")
+        self.hud.set_muted(not self.speaker.enabled)
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
         self._refresh_settings_info()
-        QMessageBox.information(self, "Settings Applied", "Runtime updated successfully.")
+        QMessageBox.information(self, "Settings Applied", "Runtime & voice settings updated.")
 
     def _on_index_docs(self) -> None:
         stats = self._rt["kb"].index_directory(self._rt["workspace"])
@@ -611,6 +934,11 @@ class OperatorMainWindow(QMainWindow):
             f"Indexed {stats['files_indexed']} files ({stats['chunks_indexed']} chunks).",
         )
 
+    def _on_check_voice_readiness(self) -> None:
+        status = self.recognizer.check_status()
+        pretty = json.dumps(status, indent=2)
+        QMessageBox.information(self, "Voice Readiness (macOS Speech)", pretty)
+
     def _refresh_settings_info(self) -> None:
         tools = self._rt["registry"].list_tools()
         rag_stats = self._rt["kb"].stats()
@@ -618,6 +946,8 @@ class OperatorMainWindow(QMainWindow):
         lines = [
             f"Workspace: {self._rt['workspace'].resolve()}",
             f"Audit DB:  {self._rt['db_path'].resolve()}",
+            f"Voice STT: macOS Speech ({self.recognizer.locale}) | Hands-Free: {self._auto_send_voice}",
+            f"Voice TTS: {self.speaker.voice} @ {self.speaker.rate_wpm} wpm (Enabled: {self.speaker.enabled})",
             f"RAG Index: {rag_stats['documents']} documents, {rag_stats['chunks']} chunks",
             f"Registered Tools ({len(tools)}): {', '.join(tools)}",
             "",
@@ -628,13 +958,19 @@ class OperatorMainWindow(QMainWindow):
         self.settings_info.setPlainText("\n".join(lines))
 
     def closeEvent(self, event: Any) -> None:
+        self.speaker.close()
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            self._voice_worker.cancel_immediately()
+            self._voice_worker.wait(1000)
+        self.hud.close()
         self._close_runtime()
         super().closeEvent(event)
 
 
-def launch_desktop_ui() -> None:
+def launch_desktop_ui(*, hud_only: bool = False) -> None:
     app = QApplication(sys.argv)
     app.setStyleSheet(DARK_STYLESHEET)
-    window = OperatorMainWindow()
-    window.show()
+    window = OperatorMainWindow(show_hud=True)
+    if not hud_only:
+        window.show()
     sys.exit(app.exec())
