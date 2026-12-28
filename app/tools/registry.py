@@ -17,6 +17,19 @@ class ToolSpec:
     risk_level: RiskLevel = "approval_required"
 
 
+def _compact_schema(obj: Any) -> Any:
+    """Recursively strip verbose Pydantic 'title' keys to cut prompt token latency."""
+    if isinstance(obj, dict):
+        return {
+            k: _compact_schema(v)
+            for k, v in obj.items()
+            if k != "title"
+        }
+    if isinstance(obj, list):
+        return [_compact_schema(item) for item in obj]
+    return obj
+
+
 class ToolRegistry:
     """Stores approved tools, exports Ollama schemas, and runs validated calls."""
 
@@ -32,14 +45,14 @@ class ToolRegistry:
         return list(self._tools.keys())
 
     def to_ollama_tools(self) -> list[dict[str, Any]]:
-        """Convert registered tools to Ollama's /api/chat tool schema format."""
+        """Convert registered tools to compact Ollama /api/chat tool schemas."""
         return [
             {
                 "type": "function",
                 "function": {
                     "name": spec.name,
                     "description": spec.description,
-                    "parameters": spec.args_model.model_json_schema(),
+                    "parameters": _compact_schema(spec.args_model.model_json_schema()),
                 },
             }
             for spec in self._tools.values()

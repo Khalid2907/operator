@@ -26,6 +26,28 @@ class ChatClient(Protocol):
     ) -> dict[str, Any]: ...
 
 
+_MULTI_STEP_HINTS = (
+    " and then ",
+    " then ",
+    "organize",
+    "compare",
+    "research",
+    "report",
+    "summarize all",
+    "step by step",
+    "multi-step",
+    "first ",
+)
+
+
+def _needs_planning(goal: str) -> bool:
+    """Skip the separate Planner LLM call on short/direct requests to cut latency."""
+    lowered = f" {goal.strip().lower()} "
+    if len(goal.split()) >= 18:
+        return True
+    return any(hint in lowered for hint in _MULTI_STEP_HINTS)
+
+
 class Orchestrator:
     """Runs plan-then-execute with observe -> think -> act -> verify and auditing."""
 
@@ -75,7 +97,7 @@ class Orchestrator:
 
         plan: ExecutionPlan | None = None
         plan_json: str | None = None
-        if self.planner is not None:
+        if self.planner is not None and _needs_planning(goal):
             try:
                 plan = self.planner.create_plan(goal)
                 plan_json = plan.model_dump_json()

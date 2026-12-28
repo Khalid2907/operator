@@ -9,10 +9,29 @@ class OllamaClient:
         model: str = "qwen3.5:4b",
         base_url: str = "http://localhost:11434",
         timeout: int = 120,
+        keep_alive: str = "15m",
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.keep_alive = keep_alive
+
+    def warm_up(self) -> bool:
+        """Ask Ollama to preload the model into RAM without generating tokens."""
+        try:
+            url = f"{self.base_url}/api/chat"
+            response = requests.post(
+                url,
+                json={
+                    "model": self.model,
+                    "messages": [],
+                    "keep_alive": self.keep_alive,
+                },
+                timeout=30,
+            )
+            return response.ok
+        except Exception:
+            return False
 
     def chat_messages(
         self,
@@ -29,6 +48,7 @@ class OllamaClient:
             "model": self.model,
             "messages": messages,
             "stream": False,
+            "keep_alive": self.keep_alive,
         }
         if think is not None:
             payload["think"] = think
