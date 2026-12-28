@@ -1,17 +1,92 @@
+import argparse
 import os
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
-from app.agent.orchestrator import Orchestrator
+from app.agent.memory import MemoryManager, register_memory_tools
+from app.agent.orchestrator import EventCallback, Orchestrator
 from app.agent.planner import Planner
 from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
+from app.rag.embeddings import OllamaEmbedder
+from app.rag.retrieval import KnowledgeBase, register_rag_tools
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
 from app.tools.browser import register_browser_tools
+from app.tools.desktop import register_desktop_tools
 from app.tools.filesystem import register_filesystem_tools
 from app.tools.registry import ToolRegistry
+
+
+def build_runtime(
+    *,
+    model: str | None = None,
+    base_url: str | None = None,
+    timeout: int | None = None,
+    workspace: Path | None = None,
+    db_path: Path | None = None,
+    permissions: PermissionChecker | None = None,
+    on_event: EventCallback | None = None,
+) -> dict[str, Any]:
+    """Assemble the complete OPERATOR v1.0 runtime (used by both CLI and Desktop UI)."""
+    load_dotenv()
+
+    resolved_model = model or os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
+    resolved_url = base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    resolved_timeout = timeout or int(os.getenv("OLLAMA_TIMEOUT", "120"))
+    embed_model = os.getenv("OLLAMA_EMBED_MODEL") or None
+    resolved_workspace = workspace or Path(os.getenv("OPERATOR_WORKSPACE", "workspace"))
+    resolved_db = db_path or Path(os.getenv("OPERATOR_DB_PATH", "data/operator.db"))
+
+    client = OllamaClient(
+        model=resolved_model,
+        base_url=resolved_url,
+        timeout=resolved_timeout,
+    )
+    planner = Planner(client=client)
+    checker = permissions or PermissionChecker()
+    store = TaskStore(db_path=resolved_db)
+    memory = MemoryManager(db_path=resolved_db)
+    kb = KnowledgeBase(
+        db_path=resolved_db,
+        embedder=OllamaEmbedder(client=client, model=embed_model),
+    )
+
+    registry = ToolRegistry()
+    register_filesystem_tools(registry, resolved_workspace)
+    register_browser_tools(registry)
+    register_desktop_tools(registry, resolved_workspace)
+    register_memory_tools(registry, memory)
+    register_rag_tools(registry, kb, resolved_workspace)
+
+    agent = Orchestrator(
+        client=client,
+        registry=registry,
+        permissions=checker,
+        system_prompt=ORCHESTRATOR_SYSTEM_PROMPT,
+        planner=planner,
+        store=store,
+        memory=memory,
+        on_event=on_event,
+    )
+
+    return {
+        "model": resolved_model,
+        "base_url": resolved_url,
+        "timeout": resolved_timeout,
+        "workspace": resolved_workspace,
+        "db_path": resolved_db,
+        "client": client,
+        "planner": planner,
+        "permissions": checker,
+        "store": store,
+        "memory": memory,
+        "kb": kb,
+        "registry": registry,
+        "agent": agent,
+    }
 
 
 def print_history(store: TaskStore, limit: int = 10) -> None:
@@ -29,37 +104,19 @@ def print_history(store: TaskStore, limit: int = 10) -> None:
     print()
 
 
-def main() -> None:
-    load_dotenv()
-
-    model = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    timeout = int(os.getenv("OLLAMA_TIMEOUT", "120"))
-    workspace = Path(os.getenv("OPERATOR_WORKSPACE", "workspace"))
-    db_path = Path(os.getenv("OPERATOR_DB_PATH", "data/operator.db"))
-
-    client = OllamaClient(model=model, base_url=base_url, timeout=timeout)
-    planner = Planner(client=client)
-    permissions = PermissionChecker()
-    store = TaskStore(db_path=db_path)
-    registry = ToolRegistry()
-    register_filesystem_tools(registry, workspace)
-    register_browser_tools(registry)
-
-    agent = Orchestrator(
-        client=client,
-        registry=registry,
-        permissions=permissions,
-        system_prompt=ORCHESTRATOR_SYSTEM_PROMPT,
-        planner=planner,
-        store=store,
-    )
+def run_cli() -> None:
+    rt = build_runtime()
+    store: TaskStore = rt["store"]
+    memory: MemoryManager = rt["memory"]
+    kb: KnowledgeBase = rt["kb"]
+    registry: ToolRegistry = rt["registry"]
+    agent: Orchestrator = rt["agent"]
 
     print(
-        f"OPERATOR ready (model: {model}, workspace: {workspace.resolve()}).\n"
-        f"Audit DB: {db_path.resolve()}\n"
-        f"Registered tools: {', '.join(registry.list_tools())}\n"
-        "Type 'history' to see past tasks or 'exit' to quit.\n"
+        f"OPERATOR v1.0 ready (model: {rt['model']}, workspace: {rt['workspace'].resolve()}).\n"
+        f"Audit DB: {rt['db_path'].resolve()}\n"
+        f"Registered tools ({len(registry.list_tools())}): {', '.join(registry.list_tools())}\n"
+        "Type 'history' to see past tasks, 'index' to index workspace docs, or 'exit' to quit.\n"
     )
 
     try:
@@ -78,6 +135,13 @@ def main() -> None:
             if goal.lower() == "history":
                 print_history(store)
                 continue
+            if goal.lower() == "index":
+                stats = kb.index_directory(rt["workspace"])
+                print(
+                    f"Indexed {stats['files_indexed']} files "
+                    f"({stats['chunks_indexed']} chunks).\n"
+                )
+                continue
 
             try:
                 answer = agent.run(goal)
@@ -86,6 +150,25 @@ def main() -> None:
                 print(f"\n[Error] {exc}\n")
     finally:
         store.close()
+        memory.close()
+        kb.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="OPERATOR v1.0 — Local AI Desktop Agent")
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="Launch the PySide6 desktop application instead of the CLI.",
+    )
+    args = parser.parse_args()
+
+    if args.ui:
+        from app.ui.window import launch_desktop_ui
+
+        launch_desktop_ui()
+    else:
+        run_cli()
 
 
 if __name__ == "__main__":

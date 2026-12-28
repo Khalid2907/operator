@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -23,6 +24,12 @@ class PermissionChecker:
     Core rule: The LLM proposes actions; Python decides whether they run.
     """
 
+    def __init__(
+        self,
+        approval_handler: Callable[[str, dict[str, Any]], bool] | None = None,
+    ) -> None:
+        self._approval_handler = approval_handler
+
     def check(
         self,
         tool_name: str,
@@ -46,6 +53,20 @@ class PermissionChecker:
             )
 
         # risk_level == "approval_required"
+        if self._approval_handler is not None:
+            approved = bool(self._approval_handler(tool_name, arguments))
+            if approved:
+                return PermissionDecision(
+                    allowed=True,
+                    decision="user_approved",
+                    reason="Approved by user.",
+                )
+            return PermissionDecision(
+                allowed=False,
+                decision="user_denied",
+                reason="Denied by user.",
+            )
+
         print(f"\n[APPROVAL REQUIRED] Tool: {tool_name}")
         print(f"Arguments: {arguments}")
         try:

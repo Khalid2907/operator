@@ -1,13 +1,17 @@
 import json
 import time
+from collections.abc import Callable
 from typing import Any
 
+from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
 from app.llm.ollama_client import OllamaClient
 from app.llm.schemas import ExecutionPlan
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
 from app.tools.registry import ToolRegistry
+
+EventCallback = Callable[[dict[str, Any]], None]
 
 
 class Orchestrator:
@@ -22,6 +26,8 @@ class Orchestrator:
         *,
         planner: Planner | None = None,
         store: TaskStore | None = None,
+        memory: MemoryManager | None = None,
+        on_event: EventCallback | None = None,
         max_steps: int = 8,
     ) -> None:
         self.client = client
@@ -30,7 +36,13 @@ class Orchestrator:
         self.system_prompt = system_prompt
         self.planner = planner
         self.store = store
+        self.memory = memory
+        self.on_event = on_event
         self.max_steps = max_steps
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        if self.on_event is not None:
+            self.on_event(event)
 
     def _format_plan(self, plan: ExecutionPlan) -> str:
         lines = [f"Goal: {plan.goal}"]
@@ -52,10 +64,13 @@ class Orchestrator:
             try:
                 plan = self.planner.create_plan(goal)
                 plan_json = plan.model_dump_json()
+                formatted_plan = self._format_plan(plan)
+                self._emit({"type": "plan", "plan": formatted_plan})
                 print("\n[PLAN]")
-                print(self._format_plan(plan))
+                print(formatted_plan)
                 print()
             except Exception as exc:
+                self._emit({"type": "plan_error", "error": str(exc)})
                 print(f"[PLAN] Skipped planning due to error: {exc}\n")
 
         task_id: int | None = None
@@ -68,8 +83,12 @@ class Orchestrator:
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": goal},
         ]
+        if self.memory is not None:
+            mem_ctx = self.memory.format_context()
+            if mem_ctx:
+                messages.append({"role": "system", "content": mem_ctx})
+        messages.append({"role": "user", "content": goal})
         if plan is not None:
             messages.append(
                 {
@@ -106,6 +125,7 @@ class Orchestrator:
                             total_steps=steps_used,
                             duration_ms=_elapsed_ms(),
                         )
+                    self._emit({"type": "answer", "content": answer, "steps": steps_used})
                     return answer
 
                 for call in tool_calls:
@@ -130,11 +150,13 @@ class Orchestrator:
                             "duration_ms": 0,
                         }
                     else:
+                        self._emit({"type": "tool_call", "step": step, "tool": name, "args": raw_args})
                         print(f"[Step {step}] Tool call: {name}({raw_args})")
                         outcome = self.registry.execute(
                             name, raw_args, self.permissions
                         )
                         status = "OK" if outcome.get("ok") else "ERROR"
+                        self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": outcome})
                         print(
                             f"[Step {step}] Result ({status}, {outcome.get('duration_ms', 0)}ms): "
                             f"{outcome}"
@@ -176,6 +198,7 @@ class Orchestrator:
                     total_steps=steps_used,
                     duration_ms=_elapsed_ms(),
                 )
+            self._emit({"type": "answer", "content": stop_msg, "steps": steps_used})
             return stop_msg
 
         except Exception as exc:
@@ -187,4 +210,5 @@ class Orchestrator:
                     total_steps=steps_used,
                     duration_ms=_elapsed_ms(),
                 )
+            self._emit({"type": "error", "error": str(exc)})
             raise
