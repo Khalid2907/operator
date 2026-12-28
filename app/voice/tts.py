@@ -1,0 +1,248 @@
+import queue
+import re
+import subprocess
+import threading
+from collections.abc import Callable
+from typing import Any
+
+_CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_HEADER_RE = re.compile(r"(?m)^#{1,6}\s+")
+_BULLET_RE = re.compile(r"(?m)^\s*[-*•]\s+")
+_TABLE_SEP_RE = re.compile(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]*$")
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?؟…])\s+")
+_SAFE_VOICE_RE = re.compile(r"^[A-Za-z0-9 ()_.-]{1,60}$")
+
+MIN_SPEECH_CHUNK_CHARS = 24
+MAX_SPOKEN_CHARS = 1200
+
+SaySpawner = Callable[[list[str]], subprocess.Popen[bytes]]
+
+
+def strip_markdown_for_speech(text: str) -> str:
+    """Convert Markdown replies (including tables & code blocks) into natural spoken text."""
+    cleaned = text.replace("\r\n", "\n")
+    cleaned = _CODE_BLOCK_RE.sub(" I included a code snippet on screen. ", cleaned)
+
+    # Condense Markdown tables so TTS does not read vertical bars or raw cells
+    lines = cleaned.split("\n")
+    non_table_lines: list[str] = []
+    in_table = False
+    table_rows = 0
+    for line in lines:
+        stripped = line.strip()
+        if "|" in stripped and stripped.count("|") >= 2:
+            if not _TABLE_SEP_RE.match(stripped):
+                table_rows += 1
+            in_table = True
+            continue
+        if in_table:
+            if table_rows > 1:
+                non_table_lines.append(
+                    f"I displayed a table with {table_rows - 1} rows on screen."
+                )
+            in_table = False
+            table_rows = 0
+        non_table_lines.append(line)
+    if in_table and table_rows > 1:
+        non_table_lines.append(
+            f"I displayed a table with {table_rows - 1} rows on screen."
+        )
+
+    cleaned = "\n".join(non_table_lines)
+    cleaned = _LINK_RE.sub(r"\1", cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _HEADER_RE.sub("", cleaned)
+    cleaned = _BULLET_RE.sub("", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("*", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if len(cleaned) > MAX_SPOKEN_CHARS:
+        cleaned = cleaned[:MAX_SPOKEN_CHARS].rsplit(" ", 1)[0] + "."
+    return cleaned
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split text into sentence chunks, merging tiny fragments for smoother playback."""
+    cleaned = strip_markdown_for_speech(text)
+    if not cleaned:
+        return []
+
+    raw_parts = [p.strip() for p in _SENTENCE_BREAK_RE.split(cleaned) if p.strip()]
+    merged: list[str] = []
+    buf = ""
+    for part in raw_parts:
+        candidate = f"{buf} {part}".strip() if buf else part
+        if len(candidate) < MIN_SPEECH_CHUNK_CHARS:
+            buf = candidate
+        else:
+            merged.append(candidate)
+            buf = ""
+    if buf:
+        if merged:
+            merged[-1] = f"{merged[-1]} {buf}"
+        else:
+            merged.append(buf)
+    return merged
+
+
+def list_available_voices() -> list[str]:
+    """Return installed macOS `say` voice names (sorted)."""
+    try:
+        proc = subprocess.run(
+            ["say", "-v", "?"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return ["Samantha", "Daniel", "Alex"]
+        voices: list[str] = []
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if parts:
+                voices.append(parts[0])
+        return sorted(set(voices)) or ["Samantha"]
+    except Exception:
+        return ["Samantha"]
+
+
+def _default_spawner(cmd: list[str]) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+class VoiceSpeaker:
+    """Sentence-queued macOS TTS engine with instant barge-in / stop support."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        voice: str = "Samantha",
+        rate_wpm: int = 195,
+        spawner: SaySpawner = _default_spawner,
+        on_state_change: Callable[[bool], None] | None = None,
+    ) -> None:
+        self.enabled = enabled
+        self.voice = voice
+        self.rate_wpm = max(120, min(320, rate_wpm))
+        self._spawner = spawner
+        self._on_state_change = on_state_change
+
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._lock = threading.Lock()
+        self._current_proc: subprocess.Popen[bytes] | None = None
+        self._speaking = False
+        self._closed = False
+        self._worker = threading.Thread(
+            target=self._run_loop, name="operator-tts", daemon=True
+        )
+        self._worker.start()
+
+    @property
+    def is_speaking(self) -> bool:
+        with self._lock:
+            return self._speaking
+
+    def configure(
+        self,
+        *,
+        enabled: bool | None = None,
+        voice: str | None = None,
+        rate_wpm: int | None = None,
+    ) -> None:
+        if enabled is not None:
+            self.enabled = enabled
+            if not enabled:
+                self.stop()
+        if voice is not None and _SAFE_VOICE_RE.match(voice.strip()):
+            self.voice = voice.strip()
+        if rate_wpm is not None:
+            self.rate_wpm = max(120, min(320, int(rate_wpm)))
+
+    def speak(self, text: str) -> list[str]:
+        """Queue Markdown or plain text to be spoken sentence by sentence."""
+        if not self.enabled or self._closed:
+            return []
+        chunks = split_sentences(text)
+        for chunk in chunks:
+            self._queue.put(chunk)
+        return chunks
+
+    def stop(self) -> None:
+        """Immediately silence active speech and drop all queued sentences (barge-in)."""
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+
+        with self._lock:
+            proc = self._current_proc
+            self._current_proc = None
+            was_speaking = self._speaking
+            self._speaking = False
+
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        if was_speaking and self._on_state_change is not None:
+            self._on_state_change(False)
+
+    def close(self) -> None:
+        self._closed = True
+        self.stop()
+        self._queue.put(None)
+
+    def _set_speaking(self, active: bool) -> None:
+        changed = False
+        with self._lock:
+            if self._speaking != active:
+                self._speaking = active
+                changed = True
+        if changed and self._on_state_change is not None:
+            self._on_state_change(active)
+
+    def _build_cmd(self, text: str) -> list[str]:
+        cmd = ["say", "-r", str(self.rate_wpm)]
+        if self.voice and _SAFE_VOICE_RE.match(self.voice):
+            cmd.extend(["-v", self.voice])
+        cmd.append(text)
+        return cmd
+
+    def _run_loop(self) -> None:
+        while not self._closed:
+            item = self._queue.get()
+            if item is None:
+                break
+            if not self.enabled:
+                continue
+
+            self._set_speaking(True)
+            proc: Any = None
+            try:
+                proc = self._spawner(self._build_cmd(item))
+                with self._lock:
+                    self._current_proc = proc
+                proc.wait()
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    if self._current_proc is proc:
+                        self._current_proc = None
+                if self._queue.empty():
+                    self._set_speaking(False)
