@@ -73,7 +73,7 @@ class TaskStore:
         self._conn.commit()
         if cursor.lastrowid is None:
             raise RuntimeError("Failed to retrieve inserted task ID.")
-        return int(cursor.lastrowid)
+        return cursor.lastrowid
 
     def log_tool_event(
         self,
