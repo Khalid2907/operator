@@ -1,3 +1,4 @@
+import html
 import json
 import sys
 import threading
@@ -27,26 +28,28 @@ from PySide6.QtWidgets import (
 
 from app.main import build_runtime
 from app.security.permissions import PermissionChecker
+from app.ui.markdown_render import markdown_to_html
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
     background-color: #111318;
     color: #e6eaf2;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+    font-family: "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
     font-size: 13px;
 }
 QTabWidget::pane {
     border: 1px solid #262b36;
-    border-radius: 6px;
+    border-radius: 8px;
     background-color: #161922;
 }
 QTabBar::tab {
     background: #1b1f2a;
     color: #9aa4b8;
-    padding: 8px 16px;
+    padding: 8px 18px;
     margin-right: 4px;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
+    min-width: 105px;
 }
 QTabBar::tab:selected {
     background: #252b3b;
@@ -56,16 +59,23 @@ QTabBar::tab:selected {
 QTextEdit, QLineEdit, QComboBox, QTableWidget {
     background-color: #0d0f14;
     border: 1px solid #2a3040;
-    border-radius: 6px;
-    padding: 6px;
+    border-radius: 8px;
+    padding: 8px;
     color: #e6eaf2;
+}
+QTableWidget {
+    alternate-background-color: #141822;
+    gridline-color: #232938;
+}
+QTableWidget::item {
+    padding: 6px 8px;
 }
 QPushButton {
     background-color: #3b82f6;
     color: #ffffff;
     border: none;
     border-radius: 6px;
-    padding: 8px 14px;
+    padding: 8px 16px;
     font-weight: 600;
 }
 QPushButton:hover {
@@ -89,12 +99,41 @@ QPushButton#secondaryBtn:hover {
 }
 QHeaderView::section {
     background-color: #1b1f2a;
-    color: #9aa4b8;
-    padding: 6px;
+    color: #cbd5e1;
+    padding: 8px;
     border: none;
-    border-bottom: 1px solid #262b36;
+    border-bottom: 1px solid #2a3040;
+    font-weight: 600;
 }
 """
+
+
+def _format_monitor_result(outcome: dict[str, Any]) -> str:
+    """Render a tool outcome cleanly for the Execution Monitor (no giant single-line JSON)."""
+    result = outcome.get("result") if outcome.get("ok") else outcome.get("error")
+    if isinstance(result, dict):
+        # Compact summary if it holds a large list (e.g. scan_wifi_networks)
+        if isinstance(result.get("networks"), list):
+            preview = {
+                "count": result.get("count", len(result["networks"])),
+                "ssids_redacted_by_macos": result.get("ssids_redacted_by_macos"),
+                "sample": result["networks"][:4],
+            }
+            pretty = json.dumps(preview, indent=2, ensure_ascii=False)
+            if len(result["networks"]) > 4:
+                pretty += f"\n... ({len(result['networks']) - 4} more networks)"
+            return pretty
+        pretty = json.dumps(result, indent=2, ensure_ascii=False)
+    elif isinstance(result, list):
+        pretty = json.dumps(result[:12], indent=2, ensure_ascii=False)
+        if len(result) > 12:
+            pretty += f"\n... ({len(result) - 12} more items)"
+    else:
+        pretty = str(result)
+
+    if len(pretty) > 1400:
+        pretty = pretty[:1400] + "\n... [truncated]"
+    return pretty
 
 
 class ApprovalBridge(QObject):
@@ -209,7 +248,10 @@ class OperatorMainWindow(QMainWindow):
 
         # Main tabs matching the v1.0 specification
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_workspace_tab(), "Workspace & Monitor")
+        self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.addTab(self._build_workspace_tab(), "Workspace")
         self.tabs.addTab(self._build_approval_tab(), "Approval Center")
         self.tabs.addTab(self._build_history_tab(), "Task History")
         self.tabs.addTab(self._build_settings_tab(), "Settings & RAG")
@@ -320,12 +362,20 @@ class OperatorMainWindow(QMainWindow):
         layout.addLayout(top_row)
 
         self.history_table = QTableWidget(0, 6)
+        self.history_table.setAlternatingRowColors(True)
+        self.history_table.verticalHeader().setVisible(False)
+        self.history_table.verticalHeader().setDefaultSectionSize(30)
         self.history_table.setHorizontalHeaderLabels(
             ["ID", "Status", "Model", "Steps", "Duration (ms)", "Goal"]
         )
         self.history_table.horizontalHeader().setSectionResizeMode(
             5, QHeaderView.ResizeMode.Stretch
         )
+        self.history_table.setColumnWidth(0, 52)
+        self.history_table.setColumnWidth(1, 96)
+        self.history_table.setColumnWidth(2, 110)
+        self.history_table.setColumnWidth(3, 64)
+        self.history_table.setColumnWidth(4, 110)
         self.history_table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )
@@ -380,8 +430,19 @@ class OperatorMainWindow(QMainWindow):
             return
 
         self.prompt_input.clear()
-        self.chat_view.append(f"<b>You:</b> {goal}<br>")
-        self.monitor_view.append(f"=== Task: {goal} ===")
+        safe_goal = html.escape(goal)
+        self.chat_view.append(
+            "<div style='background:#182032; border-left:3px solid #3b82f6; "
+            "border-radius:6px; padding:8px 12px; margin:6px 0;'>"
+            "<div style='font-size:11px; font-weight:700; color:#60a5fa; margin-bottom:2px;'>YOU</div>"
+            f"<div style='color:#f8fafc;'>{safe_goal}</div>"
+            "</div>"
+        )
+        self.monitor_view.append(
+            "<div style='border-top:1px solid #262c3a; padding-top:8px; margin-top:8px;'>"
+            f"<b style='color:#93c5fd;'>Task:</b> <span style='color:#f8fafc;'>{safe_goal}</span>"
+            "</div>"
+        )
         self.send_btn.setEnabled(False)
         self.status_label.setText(f"Running… • Model: {self._rt['model']}")
 
@@ -398,31 +459,74 @@ class OperatorMainWindow(QMainWindow):
     def _on_agent_event(self, event: dict[str, Any]) -> None:
         etype = event.get("type")
         if etype == "plan":
-            self.monitor_view.append(f"[PLAN]\n{event.get('plan', '')}\n")
-        elif etype == "plan_error":
-            self.monitor_view.append(f"[PLAN SKIPPED] {event.get('error', '')}\n")
-        elif etype == "tool_call":
+            safe_plan = html.escape(str(event.get("plan", "")))
             self.monitor_view.append(
-                f"[Step {event.get('step')}] Calling {event.get('tool')}({event.get('args')})"
+                "<div style='background:#151a26; border:1px solid #263044; "
+                "border-radius:6px; padding:8px 10px; margin:6px 0;'>"
+                "<div style='font-size:11px; font-weight:700; color:#a78bfa; margin-bottom:4px;'>EXECUTION PLAN</div>"
+                f"<pre style='margin:0; font-family:Menlo,Monaco,monospace; font-size:12px; color:#dbe2ef;'>{safe_plan}</pre>"
+                "</div>"
+            )
+        elif etype == "plan_error":
+            safe_err = html.escape(str(event.get("error", "")))
+            self.monitor_view.append(
+                f"<div style='color:#fbbf24; font-size:12px; margin:4px 0;'>Plan skipped: {safe_err}</div>"
+            )
+        elif etype == "tool_call":
+            step = event.get("step")
+            tool = html.escape(str(event.get("tool", "")))
+            args_pretty = html.escape(json.dumps(event.get("args", {}), ensure_ascii=False))
+            self.monitor_view.append(
+                "<div style='margin:6px 0 2px 0; font-size:12px;'>"
+                f"<span style='background:#1e293b; color:#93c5fd; padding:2px 6px; border-radius:4px; font-weight:600;'>Step {step}</span> "
+                f"<b style='color:#f8fafc;'>{tool}</b>"
+                f"<span style='color:#94a3b8; font-family:Menlo,Monaco,monospace;'>({args_pretty})</span>"
+                "</div>"
             )
         elif etype == "tool_result":
             outcome = event.get("outcome", {})
-            status = "OK" if outcome.get("ok") else "ERROR"
+            ok = bool(outcome.get("ok"))
+            badge_bg = "#14532d" if ok else "#7f1d1d"
+            badge_fg = "#86efac" if ok else "#fca5a5"
+            status_label = "OK" if ok else "ERROR"
+            dur = outcome.get("duration_ms", 0)
+            decision = html.escape(str(outcome.get("decision") or ""))
+            body = html.escape(_format_monitor_result(outcome))
             self.monitor_view.append(
-                f"[Step {event.get('step')}] {status} ({outcome.get('duration_ms', 0)}ms): "
-                f"{json.dumps(outcome, ensure_ascii=False)}\n"
+                "<div style='background:#111520; border:1px solid #222838; "
+                "border-radius:6px; padding:6px 10px; margin:2px 0 8px 0;'>"
+                "<div style='font-size:11px; margin-bottom:4px;'>"
+                f"<span style='background:{badge_bg}; color:{badge_fg}; padding:1px 6px; border-radius:4px; font-weight:700;'>{status_label}</span> "
+                f"<span style='color:#94a3b8;'>{dur}ms • {decision}</span>"
+                "</div>"
+                f"<pre style='margin:0; font-family:Menlo,Monaco,monospace; font-size:11px; color:#cbd5e1;'>{body}</pre>"
+                "</div>"
             )
 
     def _on_agent_finished(self, answer: str) -> None:
-        self.chat_view.append(f"<b>OPERATOR:</b><br>{answer}<br><hr>")
+        rendered_html = markdown_to_html(answer)
+        self.chat_view.append(
+            "<div style='background:#141822; border:1px solid #252c3d; "
+            "border-radius:8px; padding:10px 14px; margin:6px 0 12px 0;'>"
+            "<div style='font-size:11px; font-weight:700; color:#34d399; margin-bottom:4px;'>OPERATOR</div>"
+            f"{rendered_html}"
+            "</div>"
+        )
         self.send_btn.setEnabled(True)
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
         self._refresh_history()
         self._refresh_settings_info()
 
     def _on_agent_failed(self, error: str) -> None:
-        self.chat_view.append(f"<span style='color:#f87171;'><b>[Error]</b> {error}</span><br>")
-        self.monitor_view.append(f"[ERROR] {error}\n")
+        safe_err = html.escape(error)
+        self.chat_view.append(
+            "<div style='background:#2a1418; border-left:3px solid #ef4444; "
+            "border-radius:6px; padding:8px 12px; margin:6px 0; color:#fca5a5;'>"
+            f"<b>Error:</b> {safe_err}</div>"
+        )
+        self.monitor_view.append(
+            f"<div style='color:#fca5a5; margin:4px 0;'><b>[ERROR]</b> {safe_err}</div>"
+        )
         self.send_btn.setEnabled(True)
         self.status_label.setText(f"Error • Model: {self._rt['model']}")
         self._refresh_history()
