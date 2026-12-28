@@ -19,6 +19,7 @@ class Planner:
         reply = self.client.chat_messages(
             messages,
             format=ExecutionPlan.model_json_schema(),
+            think=False,
         )
         raw_content = reply.get("content", "").strip()
 
