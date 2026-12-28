@@ -1,6 +1,20 @@
+from dataclasses import dataclass
 from typing import Any, Literal
 
 RiskLevel = Literal["safe", "approval_required", "blocked"]
+DecisionType = Literal[
+    "auto_allowed",
+    "user_approved",
+    "user_denied",
+    "policy_blocked",
+]
+
+
+@dataclass(frozen=True)
+class PermissionDecision:
+    allowed: bool
+    decision: DecisionType
+    reason: str
 
 
 class PermissionChecker:
@@ -14,13 +28,22 @@ class PermissionChecker:
         tool_name: str,
         risk_level: RiskLevel,
         arguments: dict[str, Any],
-    ) -> bool:
+    ) -> PermissionDecision:
         if risk_level == "safe":
-            return True
+            return PermissionDecision(
+                allowed=True,
+                decision="auto_allowed",
+                reason=f"Tool '{tool_name}' is marked safe.",
+            )
 
         if risk_level == "blocked":
-            print(f"[SECURITY] Blocked tool '{tool_name}' (policy: blocked).")
-            return False
+            reason = f"Tool '{tool_name}' is blocked by security policy."
+            print(f"[SECURITY] {reason}")
+            return PermissionDecision(
+                allowed=False,
+                decision="policy_blocked",
+                reason=reason,
+            )
 
         # risk_level == "approval_required"
         print(f"\n[APPROVAL REQUIRED] Tool: {tool_name}")
@@ -29,6 +52,21 @@ class PermissionChecker:
             answer = input("Allow this action? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\n[SECURITY] Approval cancelled — action denied.")
-            return False
+            return PermissionDecision(
+                allowed=False,
+                decision="user_denied",
+                reason="Approval prompt cancelled.",
+            )
 
-        return answer in {"y", "yes"}
+        if answer in {"y", "yes"}:
+            return PermissionDecision(
+                allowed=True,
+                decision="user_approved",
+                reason="Approved by user in terminal.",
+            )
+
+        return PermissionDecision(
+            allowed=False,
+            decision="user_denied",
+            reason="Denied by user in terminal.",
+        )
