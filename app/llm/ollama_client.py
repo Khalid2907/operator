@@ -69,3 +69,23 @@ class OllamaClient:
             tools=tools,
         )
         return reply.get("content", "")
+
+    def embed(
+        self,
+        texts: list[str],
+        *,
+        model: str | None = None,
+    ) -> list[list[float]]:
+        """Generate vector embeddings via Ollama /api/embed."""
+        url = f"{self.base_url}/api/embed"
+        payload = {
+            "model": model or self.model,
+            "input": texts,
+        }
+        response = requests.post(url, json=payload, timeout=self.timeout)
+        response.raise_for_status()
+        data = response.json()
+        embeddings = data.get("embeddings")
+        if not isinstance(embeddings, list):
+            raise ValueError("Ollama /api/embed response missing 'embeddings' list.")
+        return embeddings
