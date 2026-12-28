@@ -12,7 +12,29 @@ from app.tools.registry import ToolRegistry, ToolSpec
 
 _SAFE_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,80}$")
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_SAFE_SHORTCUT_KEY_RE = re.compile(r"^[A-Za-z0-9]$")
 _LSAPPINFO_NAME_RE = re.compile(r'-"([^"]+)"')
+_SUPPORTED_BROWSERS = {
+    "safari": "Safari",
+    "chrome": "Google Chrome",
+    "google chrome": "Google Chrome",
+    "brave": "Brave Browser",
+    "brave browser": "Brave Browser",
+    "arc": "Arc",
+    "edge": "Microsoft Edge",
+    "microsoft edge": "Microsoft Edge",
+    "firefox": "Firefox",
+}
+_CHROMIUM_BROWSERS = {"Google Chrome", "Brave Browser", "Arc", "Microsoft Edge"}
+_MODIFIER_MAP = {
+    "command": "command down",
+    "cmd": "command down",
+    "shift": "shift down",
+    "option": "option down",
+    "alt": "option down",
+    "control": "control down",
+    "ctrl": "control down",
+}
 MAX_CLIPBOARD_CHARS = 10_000
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -60,6 +82,45 @@ class OpenApplicationArgs(BaseModel):
         min_length=1,
         max_length=80,
         description="Name of the macOS application to open or focus (e.g. 'Notes', 'Safari', 'Calculator').",
+    )
+
+
+class OpenBrowserTabArgs(BaseModel):
+    browser: str = Field(
+        default="Safari",
+        description="Browser to use: Safari, Google Chrome, Arc, Brave Browser, Microsoft Edge, or Firefox.",
+    )
+    url: str = Field(
+        default="",
+        max_length=2048,
+        description="Optional http:// or https:// URL to open in the new tab. Leave empty for a blank tab.",
+    )
+
+
+class OpenUrlArgs(BaseModel):
+    url: str = Field(
+        ...,
+        min_length=8,
+        max_length=2048,
+        description="Public http:// or https:// URL to open in the default macOS browser.",
+    )
+
+
+class PressShortcutArgs(BaseModel):
+    key: str = Field(
+        ...,
+        min_length=1,
+        max_length=1,
+        description="Single letter or digit key to press (e.g. 't', 'l', 'n', 'r').",
+    )
+    modifiers: list[str] = Field(
+        default_factory=lambda: ["command"],
+        description="Modifier keys: command, shift, option, control.",
+    )
+    app_name: str = Field(
+        default="",
+        max_length=80,
+        description="Optional macOS app to focus first before sending the shortcut.",
     )
 
 
@@ -227,6 +288,123 @@ def register_desktop_tools(
             )
         return f"Opened application '{safe_name}'."
 
+    def _validate_http_url(url: str) -> str:
+        cleaned = url.strip()
+        if not cleaned:
+            return ""
+        if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+            raise ValueError(
+                f"Blocked URL '{url}': only http:// and https:// URLs are allowed."
+            )
+        return cleaned
+
+    def open_browser_tab(browser: str = "Safari", url: str = "") -> str:
+        canonical = _SUPPORTED_BROWSERS.get(browser.strip().lower())
+        if canonical is None:
+            supported = ", ".join(sorted(set(_SUPPORTED_BROWSERS.values())))
+            raise ValueError(f"Unsupported browser '{browser}'. Choose one of: {supported}.")
+        clean_url = _validate_http_url(url)
+
+        if canonical == "Safari":
+            script = (
+                "on run argv\n"
+                "  set targetUrl to item 1 of argv\n"
+                '  tell application "Safari"\n'
+                "    activate\n"
+                "    if (count of windows) = 0 then\n"
+                "      make new document\n"
+                "    else\n"
+                "      tell front window to set current tab to (make new tab)\n"
+                "    end if\n"
+                '    if targetUrl is not "" then\n'
+                "      set URL of current tab of front window to targetUrl\n"
+                "    end if\n"
+                "  end tell\n"
+                "end run"
+            )
+            proc = runner(["osascript", "-e", script, clean_url], timeout=12)
+        elif canonical in _CHROMIUM_BROWSERS:
+            script = (
+                "on run argv\n"
+                "  set targetUrl to item 1 of argv\n"
+                f'  tell application "{canonical}"\n'
+                "    activate\n"
+                "    if (count of windows) = 0 then\n"
+                "      make new window\n"
+                "    else\n"
+                "      tell front window to make new tab\n"
+                "    end if\n"
+                '    if targetUrl is not "" then\n'
+                "      set URL of active tab of front window to targetUrl\n"
+                "    end if\n"
+                "  end tell\n"
+                "end run"
+            )
+            proc = runner(["osascript", "-e", script, clean_url], timeout=12)
+        else:
+            cmd = ["open", "-a", canonical]
+            if clean_url:
+                cmd.append(clean_url)
+            proc = runner(cmd, timeout=10)
+
+        if proc.returncode != 0:
+            raise RuntimeError(
+                proc.stderr.strip() or f"Failed to open a new tab in {canonical}."
+            )
+        if clean_url:
+            return f"Opened a new tab in {canonical} at {clean_url}."
+        return f"Opened {canonical} with a new tab."
+
+    def open_url(url: str) -> str:
+        clean_url = _validate_http_url(url)
+        if not clean_url:
+            raise ValueError("URL cannot be empty.")
+        proc = runner(["open", clean_url], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or f"Failed to open URL '{clean_url}'.")
+        return f"Opened {clean_url} in default browser."
+
+    def press_shortcut(
+        key: str,
+        modifiers: list[str] | None = None,
+        app_name: str = "",
+    ) -> str:
+        clean_key = key.strip().lower()
+        if not _SAFE_SHORTCUT_KEY_RE.match(clean_key):
+            raise ValueError(f"Invalid shortcut key '{key}': must be a single letter or digit.")
+
+        mods = modifiers if modifiers is not None else ["command"]
+        mapped_mods: list[str] = []
+        for m in mods:
+            mapped = _MODIFIER_MAP.get(m.strip().lower())
+            if mapped is None:
+                raise ValueError(
+                    f"Invalid modifier '{m}': use command, shift, option, or control."
+                )
+            if mapped not in mapped_mods:
+                mapped_mods.append(mapped)
+
+        if app_name.strip():
+            safe_app = _validate_app_name(app_name)
+            runner(["open", "-a", safe_app], timeout=10)
+
+        using_clause = f" using {{{', '.join(mapped_mods)}}}" if mapped_mods else ""
+        script = (
+            "on run argv\n"
+            '  tell application "System Events"\n'
+            f"    keystroke (item 1 of argv){using_clause}\n"
+            "  end tell\n"
+            "end run"
+        )
+        proc = runner(["osascript", "-e", script, clean_key], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                proc.stderr.strip()
+                or "Failed to send shortcut (ensure Accessibility & Automation are enabled)."
+            )
+        combo = "+".join(mods + [clean_key.upper()])
+        return f"Sent keyboard shortcut {combo}."
+
     def send_notification(title: str, message: str) -> str:
         # Pass title & message via argv so AppleScript cannot be injected.
         script = (
@@ -302,27 +480,54 @@ def register_desktop_tools(
     registry.register(
         ToolSpec(
             name="open_application",
-            description="Open or bring to front a macOS application by name (requires approval).",
+            description="Open or bring to front a macOS application by name.",
             args_model=OpenApplicationArgs,
             handler=open_application,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_browser_tab",
+            description="Activate Safari/Chrome/Arc/Brave/Edge/Firefox and open a new tab (optionally navigating to a URL).",
+            args_model=OpenBrowserTabArgs,
+            handler=open_browser_tab,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_url",
+            description="Open an http:// or https:// URL in the default macOS browser.",
+            args_model=OpenUrlArgs,
+            handler=open_url,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="press_shortcut",
+            description="Send a macOS keyboard shortcut (e.g. Command+T) to the active or named app (requires approval).",
+            args_model=PressShortcutArgs,
+            handler=press_shortcut,
             risk_level="approval_required",
         )
     )
     registry.register(
         ToolSpec(
             name="send_notification",
-            description="Display a macOS desktop notification (requires approval).",
+            description="Display a macOS desktop notification.",
             args_model=SendNotificationArgs,
             handler=send_notification,
-            risk_level="approval_required",
+            risk_level="safe",
         )
     )
     registry.register(
         ToolSpec(
             name="set_clipboard",
-            description="Copy text into the macOS system clipboard (requires approval).",
+            description="Copy text into the macOS system clipboard.",
             args_model=SetClipboardArgs,
             handler=set_clipboard,
-            risk_level="approval_required",
+            risk_level="safe",
         )
     )

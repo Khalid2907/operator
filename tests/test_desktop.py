@@ -70,43 +70,95 @@ class TestDesktopTools(unittest.TestCase):
             self.assertFalse(blocked["ok"])
             self.assertIn("Blocked path", blocked["error"])
 
-    def test_open_application_requires_approval_and_blocks_injection(self) -> None:
+    def test_open_application_and_browser_tab_and_injection_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeRunner()
             registry = ToolRegistry()
             register_desktop_tools(registry, Path(tmp), runner=runner)
+            perms = PermissionChecker()
 
-            # Denied by approval handler
-            denied_perms = PermissionChecker(approval_handler=lambda _t, _a: False)
-            denied = registry.execute("open_application", {"app_name": "Notes"}, denied_perms)
-            self.assertFalse(denied["ok"])
-            self.assertEqual(denied["decision"], "user_denied")
-            self.assertEqual(len(runner.calls), 0)
-
-            # Approved, valid name
-            approved_perms = PermissionChecker(approval_handler=lambda _t, _a: True)
-            ok = registry.execute("open_application", {"app_name": "Notes"}, approved_perms)
+            # Everyday non-destructive app launch is auto-allowed
+            ok = registry.execute("open_application", {"app_name": "Notes"}, perms)
             self.assertTrue(ok["ok"])
+            self.assertEqual(ok["decision"], "auto_allowed")
             self.assertEqual(runner.calls[-1]["cmd"], ["open", "-a", "Notes"])
 
-            # Approved, malicious shell-metacharacter name is still rejected by Python
+            # Malicious shell-metacharacter app name is still rejected by Python
             bad = registry.execute(
-                "open_application", {"app_name": "Notes; rm -rf /"}, approved_perms
+                "open_application", {"app_name": "Notes; rm -rf /"}, perms
             )
             self.assertFalse(bad["ok"])
             self.assertIn("Invalid application name", bad["error"])
 
-    def test_send_notification_and_clipboard_require_approval(self) -> None:
+            # open_browser_tab works for Safari (blank tab + URL) and blocks file://
+            tab = registry.execute("open_browser_tab", {"browser": "Safari"}, perms)
+            self.assertTrue(tab["ok"])
+            self.assertEqual(runner.calls[-1]["cmd"][0], "osascript")
+            self.assertEqual(runner.calls[-1]["cmd"][-1], "")
+
+            tab_url = registry.execute(
+                "open_browser_tab",
+                {"browser": "Chrome", "url": "https://example.com"},
+                perms,
+            )
+            self.assertTrue(tab_url["ok"])
+            self.assertEqual(runner.calls[-1]["cmd"][-1], "https://example.com")
+
+            bad_url = registry.execute(
+                "open_browser_tab",
+                {"browser": "Safari", "url": "file:///etc/passwd"},
+                perms,
+            )
+            self.assertFalse(bad_url["ok"])
+            self.assertIn("Blocked URL", bad_url["error"])
+
+    def test_press_shortcut_approval_modes_and_session_trust(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runner = FakeRunner()
             registry = ToolRegistry()
             register_desktop_tools(registry, Path(tmp), runner=runner)
 
-            approved_perms = PermissionChecker(approval_handler=lambda _t, _a: True)
+            # Standard mode denies when approval handler returns False
+            denied_perms = PermissionChecker(approval_handler=lambda _t, _a: False)
+            denied = registry.execute(
+                "press_shortcut",
+                {"key": "t", "modifiers": ["command"], "app_name": "Safari"},
+                denied_perms,
+            )
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["decision"], "user_denied")
+
+            # Session trust skips future prompts in standard mode
+            denied_perms.trust_tool("press_shortcut")
+            trusted = registry.execute(
+                "press_shortcut",
+                {"key": "t", "modifiers": ["command"]},
+                denied_perms,
+            )
+            self.assertTrue(trusted["ok"])
+            self.assertEqual(trusted["decision"], "session_trusted")
+
+            # Auto mode allows without prompting
+            auto_perms = PermissionChecker(mode="auto")
+            auto_ok = registry.execute(
+                "press_shortcut",
+                {"key": "l", "modifiers": ["command"]},
+                auto_perms,
+            )
+            self.assertTrue(auto_ok["ok"])
+            self.assertEqual(auto_ok["decision"], "auto_allowed")
+
+    def test_send_notification_and_clipboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeRunner()
+            registry = ToolRegistry()
+            register_desktop_tools(registry, Path(tmp), runner=runner)
+            perms = PermissionChecker()
+
             notif = registry.execute(
                 "send_notification",
                 {"title": "OPERATOR", "message": 'Task "done"'},
-                approved_perms,
+                perms,
             )
             self.assertTrue(notif["ok"])
             # Ensure message is passed as argv, not interpolated into AppleScript source
@@ -115,7 +167,7 @@ class TestDesktopTools(unittest.TestCase):
             clip = registry.execute(
                 "set_clipboard",
                 {"text": "hello clipboard"},
-                approved_perms,
+                perms,
             )
             self.assertTrue(clip["ok"])
             self.assertEqual(runner.calls[-1]["cmd"], ["pbcopy"])
