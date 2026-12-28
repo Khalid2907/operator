@@ -9,6 +9,7 @@ from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
+from app.tools.browser import register_browser_tools
 from app.tools.filesystem import register_filesystem_tools
 from app.tools.registry import ToolRegistry
 
@@ -43,6 +44,7 @@ def main() -> None:
     store = TaskStore(db_path=db_path)
     registry = ToolRegistry()
     register_filesystem_tools(registry, workspace)
+    register_browser_tools(registry)
 
     agent = Orchestrator(
         client=client,
