@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.main import build_runtime
-from app.security.permissions import PermissionChecker
+from app.security.permissions import ApprovalMode, PermissionChecker
 from app.ui.markdown_render import markdown_to_html
 from app.ui.voice_hud import FloatingVoiceHUD
 from app.voice.commands import is_stop_command, parse_voice_approval
@@ -267,9 +267,11 @@ class OperatorMainWindow(QMainWindow):
             rate_wpm=195,
             on_state_change=self.speaker_bridge.speaking_changed.emit,
         )
-        self.recognizer = MacOSSpeechRecognizer(locale="en-US", silence_seconds=1.6)
+        self.recognizer = MacOSSpeechRecognizer(locale="en-US", silence_seconds=1.1)
         self._auto_send_voice = True
+        self._approval_mode: ApprovalMode = "standard"
         self._pending_approval = False
+        self._pending_tool_name = ""
 
         self._worker: AgentWorker | None = None
         self._voice_worker: VoiceListenerWorker | None = None
@@ -280,9 +282,19 @@ class OperatorMainWindow(QMainWindow):
         self._init_shortcuts()
         self._refresh_history()
         self._refresh_settings_info()
+        self._warm_up_model_async()
 
         if show_hud:
             self.hud.show()
+
+    def _warm_up_model_async(self) -> None:
+        client = self._rt.get("client")
+        if client is not None:
+            threading.Thread(
+                target=client.warm_up,
+                name="ollama-warmup",
+                daemon=True,
+            ).start()
 
     def _init_runtime(
         self,
@@ -293,7 +305,8 @@ class OperatorMainWindow(QMainWindow):
     ) -> None:
         self._close_runtime()
         permissions = PermissionChecker(
-            approval_handler=self.approval_bridge.request_from_worker
+            approval_handler=self.approval_bridge.request_from_worker,
+            mode=self._approval_mode,
         )
         self._rt = build_runtime(
             model=model,
@@ -350,7 +363,22 @@ class OperatorMainWindow(QMainWindow):
         self.status_label = QLabel(f"Ready • Model: {self._rt['model']}")
         self.status_label.setStyleSheet("color: #60a5fa; font-weight: 500;")
 
-        self.hud_btn = QPushButton("Floating Voice HUD")
+        self.quick_model_combo = QComboBox()
+        self.quick_model_combo.addItems(["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b"])
+        self.quick_model_combo.setCurrentText(self._rt["model"])
+        self.quick_model_combo.setToolTip("Switch local Ollama model (2b is ~2x faster)")
+        self.quick_model_combo.currentTextChanged.connect(self._on_quick_model_changed)
+
+        self.approval_mode_combo = QComboBox()
+        self.approval_mode_combo.addItems(["Standard", "Auto-Approve", "Strict"])
+        self.approval_mode_combo.setToolTip(
+            "Standard: safe actions run immediately; sensitive ask once.\n"
+            "Auto-Approve: skip approval prompts (blocked tools stay blocked).\n"
+            "Strict: ask every time for sensitive tools."
+        )
+        self.approval_mode_combo.currentTextChanged.connect(self._on_approval_mode_changed)
+
+        self.hud_btn = QPushButton("Floating HUD")
         self.hud_btn.setObjectName("secondaryBtn")
         self.hud_btn.clicked.connect(self._toggle_hud)
 
@@ -359,9 +387,13 @@ class OperatorMainWindow(QMainWindow):
         self.mute_btn.clicked.connect(self._on_mute_toggled)
 
         header.addWidget(title)
-        header.addSpacing(12)
+        header.addSpacing(10)
         header.addWidget(self.status_label)
         header.addStretch()
+        header.addWidget(QLabel("Model:"))
+        header.addWidget(self.quick_model_combo)
+        header.addWidget(QLabel("Approvals:"))
+        header.addWidget(self.approval_mode_combo)
         header.addWidget(self.mute_btn)
         header.addWidget(self.hud_btn)
         root_layout.addLayout(header)
@@ -458,9 +490,14 @@ class OperatorMainWindow(QMainWindow):
         layout.addWidget(self.approval_details)
 
         btn_row = QHBoxLayout()
-        self.approve_btn = QPushButton("Approve Action")
+        self.approve_btn = QPushButton("Approve Once")
         self.approve_btn.setEnabled(False)
         self.approve_btn.clicked.connect(lambda: self._resolve_approval(True))
+
+        self.always_allow_btn = QPushButton("Always Allow (Session)")
+        self.always_allow_btn.setObjectName("secondaryBtn")
+        self.always_allow_btn.setEnabled(False)
+        self.always_allow_btn.clicked.connect(self._on_always_allow_clicked)
 
         self.deny_btn = QPushButton("Deny Action")
         self.deny_btn.setObjectName("dangerBtn")
@@ -468,6 +505,7 @@ class OperatorMainWindow(QMainWindow):
         self.deny_btn.clicked.connect(lambda: self._resolve_approval(False))
 
         btn_row.addWidget(self.approve_btn)
+        btn_row.addWidget(self.always_allow_btn)
         btn_row.addWidget(self.deny_btn)
         btn_row.addStretch()
         layout.addLayout(btn_row)
@@ -835,9 +873,11 @@ class OperatorMainWindow(QMainWindow):
 
     def _on_approval_requested(self, tool_name: str, args_json: str) -> None:
         self._pending_approval = True
+        self._pending_tool_name = tool_name
         self.approval_status.setText(f"APPROVAL REQUIRED: {tool_name}")
         self.approval_details.setPlainText(f"Tool: {tool_name}\n\nArguments:\n{args_json}")
         self.approve_btn.setEnabled(True)
+        self.always_allow_btn.setEnabled(True)
         self.deny_btn.setEnabled(True)
         self.tabs.setCurrentIndex(1)
         self.hud.set_voice_state("approval", f"Allow {tool_name}?")
@@ -847,20 +887,54 @@ class OperatorMainWindow(QMainWindow):
                 "Click approve or deny, or click talk and say approve."
             )
 
+    def _on_always_allow_clicked(self) -> None:
+        if self._pending_tool_name:
+            self._rt["permissions"].trust_tool(self._pending_tool_name)
+        self._resolve_approval(True)
+
     def _resolve_approval(self, approved: bool) -> None:
         if not self._pending_approval:
             return
         self._pending_approval = False
+        self._pending_tool_name = ""
         self.speaker.stop()
         label = "APPROVED" if approved else "DENIED"
         self.approval_log.append(f"[{label}] {self.approval_status.text()}")
         self.approval_status.setText("No pending approval requests.")
         self.approval_details.clear()
         self.approve_btn.setEnabled(False)
+        self.always_allow_btn.setEnabled(False)
         self.deny_btn.setEnabled(False)
         self.tabs.setCurrentIndex(0)
         self.hud.set_voice_state("thinking", f"Action {label.lower()}.")
         self.approval_bridge.resolve(approved)
+
+    def _on_approval_mode_changed(self, label: str) -> None:
+        mapping: dict[str, ApprovalMode] = {
+            "Standard": "standard",
+            "Auto-Approve": "auto",
+            "Strict": "strict",
+        }
+        mode: ApprovalMode = mapping.get(label, "standard")
+        self._approval_mode = mode
+        self._rt["permissions"].set_mode(mode)
+        self._refresh_settings_info()
+
+    def _on_quick_model_changed(self, model_name: str) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        cleaned = model_name.strip()
+        if not cleaned or cleaned == self._rt.get("model"):
+            return
+        self._init_runtime(
+            model=cleaned,
+            base_url=self._rt.get("base_url"),
+            workspace=self._rt.get("workspace"),
+        )
+        self.model_combo.setCurrentText(cleaned)
+        self.status_label.setText(f"Ready • Model: {cleaned}")
+        self._refresh_settings_info()
+        self._warm_up_model_async()
 
     def _refresh_history(self) -> None:
         tasks = self._rt["store"].get_recent_tasks(limit=30)
@@ -921,8 +995,12 @@ class OperatorMainWindow(QMainWindow):
         )
         self.mute_btn.setText("Voice: On" if self.speaker.enabled else "Voice: Muted")
         self.hud.set_muted(not self.speaker.enabled)
+        self.quick_model_combo.blockSignals(True)
+        self.quick_model_combo.setCurrentText(self._rt["model"])
+        self.quick_model_combo.blockSignals(False)
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
         self._refresh_settings_info()
+        self._warm_up_model_async()
         QMessageBox.information(self, "Settings Applied", "Runtime & voice settings updated.")
 
     def _on_index_docs(self) -> None:
@@ -943,9 +1021,12 @@ class OperatorMainWindow(QMainWindow):
         tools = self._rt["registry"].list_tools()
         rag_stats = self._rt["kb"].stats()
         memories = self._rt["memory"].list_all(limit=20)
+        perms: PermissionChecker = self._rt["permissions"]
+        trusted = perms.trusted_tools()
         lines = [
             f"Workspace: {self._rt['workspace'].resolve()}",
             f"Audit DB:  {self._rt['db_path'].resolve()}",
+            f"Approvals: mode={perms.mode} | Session-trusted: {', '.join(trusted) if trusted else 'none'}",
             f"Voice STT: macOS Speech ({self.recognizer.locale}) | Hands-Free: {self._auto_send_voice}",
             f"Voice TTS: {self.speaker.voice} @ {self.speaker.rate_wpm} wpm (Enabled: {self.speaker.enabled})",
             f"RAG Index: {rag_stats['documents']} documents, {rag_stats['chunks']} chunks",
