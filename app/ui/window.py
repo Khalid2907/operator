@@ -465,7 +465,10 @@ class OperatorMainWindow(QMainWindow):
         rows = self.history_table.selectionModel().selectedRows()
         if not rows:
             return
-        task_id = int(self.history_table.item(rows[0].row(), 0).text())
+        item = self.history_table.item(rows[0].row(), 0)
+        if item is None:
+            return
+        task_id = int(item.text())
         events = self._rt["store"].get_task_events(task_id)
         if not events:
             self.history_events_view.setPlainText("No tool events recorded for this task.")
