@@ -1,3 +1,4 @@
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -50,23 +51,59 @@ class ToolRegistry:
         raw_args: dict[str, Any] | None,
         permissions: PermissionChecker,
     ) -> dict[str, Any]:
-        """Validate arguments, enforce permissions, and invoke the tool safely."""
+        """Validate arguments, enforce permissions, time execution, and return structured outcome."""
+        started = time.perf_counter()
+
+        def _elapsed_ms() -> int:
+            return int((time.perf_counter() - started) * 1000)
+
         spec = self._tools.get(name)
         if spec is None:
-            return {"ok": False, "error": f"Unknown tool: '{name}'."}
+            return {
+                "ok": False,
+                "error": f"Unknown tool: '{name}'.",
+                "risk_level": None,
+                "decision": None,
+                "duration_ms": _elapsed_ms(),
+            }
 
         try:
             validated = spec.args_model.model_validate(raw_args or {})
         except ValidationError as exc:
-            return {"ok": False, "error": f"Invalid arguments for '{name}': {exc}"}
+            return {
+                "ok": False,
+                "error": f"Invalid arguments for '{name}': {exc}",
+                "risk_level": spec.risk_level,
+                "decision": None,
+                "duration_ms": _elapsed_ms(),
+            }
 
         clean_args = validated.model_dump()
+        perm = permissions.check(spec.name, spec.risk_level, clean_args)
 
-        if not permissions.check(spec.name, spec.risk_level, clean_args):
-            return {"ok": False, "error": f"Permission denied for tool '{name}'."}
+        if not perm.allowed:
+            return {
+                "ok": False,
+                "error": f"Permission denied for tool '{name}': {perm.reason}",
+                "risk_level": spec.risk_level,
+                "decision": perm.decision,
+                "duration_ms": _elapsed_ms(),
+            }
 
         try:
             result = spec.handler(**clean_args)
-            return {"ok": True, "result": result}
+            return {
+                "ok": True,
+                "result": result,
+                "risk_level": spec.risk_level,
+                "decision": perm.decision,
+                "duration_ms": _elapsed_ms(),
+            }
         except Exception as exc:
-            return {"ok": False, "error": f"Tool '{name}' failed: {exc}"}
+            return {
+                "ok": False,
+                "error": f"Tool '{name}' failed: {exc}",
+                "risk_level": spec.risk_level,
+                "decision": perm.decision,
+                "duration_ms": _elapsed_ms(),
+            }
