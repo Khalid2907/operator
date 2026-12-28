@@ -141,6 +141,22 @@ class TestDesktopTools(unittest.TestCase):
             self.assertTrue(net["ok"])
             self.assertIn("192.168.1.10", net["result"])
 
+            runner.stdout = (
+                "          Current Network Information:\n"
+                "            <redacted>:\n"
+                "              Channel: 10 (2GHz)\n"
+                "              Security: WPA2 Personal\n"
+                "          Other Local Wi-Fi Networks:\n"
+                "            OfficeWiFi:\n"
+                "              Channel: 36 (5GHz)\n"
+                "              Security: WPA3 Personal\n"
+            )
+            wifi = registry.execute("scan_wifi_networks", {}, perms)
+            self.assertTrue(wifi["ok"])
+            self.assertEqual(wifi["result"]["count"], 2)
+            self.assertTrue(wifi["result"]["ssids_redacted_by_macos"])
+            self.assertEqual(wifi["result"]["networks"][1]["ssid"], "OfficeWiFi")
+
 
 if __name__ == "__main__":
     unittest.main()

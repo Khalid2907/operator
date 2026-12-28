@@ -144,6 +144,60 @@ def register_desktop_tools(
             raise RuntimeError(proc.stderr.strip() or "Failed to query network info.")
         return proc.stdout.strip()
 
+    def scan_wifi_networks() -> dict[str, Any]:
+        proc = runner(["system_profiler", "SPAirPortDataType"], timeout=20)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to scan Wi-Fi networks.")
+
+        raw = proc.stdout
+        lines = raw.splitlines()
+        networks: list[dict[str, str]] = []
+        section = ""
+        current_entry: dict[str, str] | None = None
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped == "Current Network Information:":
+                section = "current"
+                current_entry = None
+                continue
+            if stripped == "Other Local Wi-Fi Networks:":
+                section = "nearby"
+                current_entry = None
+                continue
+            if not section or not stripped:
+                continue
+
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= 10 and stripped.endswith(":"):
+                section = ""
+                current_entry = None
+                continue
+            if indent == 12 and stripped.endswith(":"):
+                current_entry = {
+                    "ssid": stripped[:-1],
+                    "status": section,
+                }
+                networks.append(current_entry)
+            elif current_entry is not None and ":" in stripped:
+                k, v = stripped.split(":", 1)
+                if k in {"Channel", "Security", "PHY Mode", "Signal / Noise"}:
+                    current_entry[k.lower().replace(" / ", "_").replace(" ", "_")] = v.strip()
+
+        redacted = any(n.get("ssid") == "<redacted>" for n in networks)
+        return {
+            "count": len(networks),
+            "networks": networks,
+            "ssids_redacted_by_macos": redacted,
+            "note": (
+                "macOS redacted Wi-Fi SSIDs because Location Services permission is not granted "
+                "for this app (System Settings -> Privacy & Security -> Location Services). "
+                "Only your connected interface has an IP address (use get_network_info)."
+                if redacted
+                else "Use get_network_info to see the local IP address of your connected interface."
+            ),
+        }
+
     def take_screenshot(filename: str = "") -> dict[str, Any]:
         rel_name = filename.strip()
         if not rel_name:
@@ -233,6 +287,15 @@ def register_desktop_tools(
             description="Inspect active macOS network interfaces, IP addresses, and reachability via scutil.",
             args_model=EmptyDesktopArgs,
             handler=get_network_info,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="scan_wifi_networks",
+            description="Scan current and nearby Wi-Fi networks on macOS using system_profiler (SSIDs may show <redacted> without Location Services permission).",
+            args_model=EmptyDesktopArgs,
+            handler=scan_wifi_networks,
             risk_level="safe",
         )
     )
