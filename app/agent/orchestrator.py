@@ -150,6 +150,7 @@ class Orchestrator:
                         ensure_ascii=False,
                     )
 
+                    outcome: dict[str, Any]
                     if signature == last_failed_signature:
                         outcome = {
                             "ok": False,
