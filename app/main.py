@@ -20,33 +20,36 @@ def main():
     client = OllamaClient(model=model, base_url=base_url, timeout=timeout)
     history: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-    print(f"OPERATOR ready (model: {model}). Type 'reset' to clear history or 'exit' to quit.\n")
+    print(
+        f"OPERATOR ready (model: {model}). "
+        "Type 'exit' to quit or 'reset' to clear chat history.\n"
+    )
 
     while True:
         try:
-            user_input = input("You: ").strip()
+            prompt = input("You: ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\nExiting.")
+            print("\nOPERATOR: Bye.")
             break
 
-        if not user_input:
+        if not prompt:
             continue
-        if user_input.lower() in {"exit", "quit"}:
+        if prompt.lower() in {"exit", "quit"}:
+            print("OPERATOR: Bye.")
             break
-        if user_input.lower() == "reset":
+        if prompt.lower() == "reset":
             history = [{"role": "system", "content": SYSTEM_PROMPT}]
-            print("Conversation history cleared.\n")
+            print("OPERATOR: Conversation history cleared.\n")
             continue
 
-        history.append({"role": "user", "content": user_input})
+        history.append({"role": "user", "content": prompt})
 
         try:
-            reply_message = client.chat_messages(history)
-            assistant_text = reply_message.get("content", "")
-            history.append({"role": "assistant", "content": assistant_text})
-            print(f"\nOPERATOR: {assistant_text}\n")
+            reply = client.chat_messages(history)
+            answer = reply.get("content", "")
+            history.append({"role": "assistant", "content": answer})
+            print(f"\nOPERATOR:\n{answer}\n")
         except Exception as exc:
-            # Remove the failed user message so history stays consistent
             history.pop()
             print(f"\n[Error] {exc}\n")
 
