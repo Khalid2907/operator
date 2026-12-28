@@ -1,76 +1,63 @@
-# OPERATOR v1.0
+# OPERATOR v2.0
 
-A locally running AI desktop agent built with Python, Ollama, SQLite, and PySide6. OPERATOR understands natural-language instructions, plans multi-step tasks, invokes permission-checked tools, observes results, indexes local documents with RAG, and verifies outcomes before reporting success.
+A locally running **voice-controlled AI desktop agent** built with Python, Ollama, Apple on-device Speech, SQLite, and PySide6. OPERATOR listens to live voice commands or text prompts, plans multi-step tasks, invokes permission-checked tools, indexes local documents with RAG, speaks concise answers aloud with instant barge-in, and verifies outcomes before reporting success.
 
-## Project Decisions
-- **Scope:** Advanced AI agent (planning, tool calling, filesystem, browser, macOS desktop interaction, persistent memory, local RAG, SQLite auditing, verification, and PySide6 desktop UI).
-- **Interface:** Both interactive CLI (`python -m app.main`) and PySide6 Desktop Control Center (`python -m app.main --ui`).
-- **Models (Ollama on 16GB MacBook Air):** `qwen3.5:4b` (primary), `qwen3.5:9b` (benchmark).
-- **Core rule:** Built manually from first principles (no LangChain/LangGraph).
-- **Security principle:** *The LLM proposes actions; Python decides whether those actions are permitted.*
-
-## Tech Stack
-- **Core:** Python 3.14, `requests`, `pydantic`, `python-dotenv`
-- **LLM Runtime:** Ollama (`http://localhost:11434`)
-- **Storage & RAG:** SQLite (`data/operator.db` for task audit logs, persistent memories, and RAG chunk vectors) + Ollama `/api/embed` with offline hashed-vector fallback
-- **Desktop UI:** PySide6 (Workspace, Execution Monitor, Approval Center, Task History, Settings & RAG)
-- **Testing:** `unittest` (26 offline unit tests) + benchmark evaluation suite (`tests/eval_suite.py`)
+## What's New in v2.0 (Voice Control & Skydive-Style HUD)
+Inspired by architectural analysis of **Freefall** (on-device Apple Speech + floating companion pill + instant Esc barge-in) and **OpenUltron** (silence-based VAD endpointing + sentence-chunked TTS queue):
+- **Native macOS On-Device Speech Recognition (`app/voice/macos_speech.swift`):** Compiled Apple Silicon Swift helper using `AVAudioEngine` + `SFSpeechRecognizer` (`requiresOnDeviceRecognition`) streaming live microphone RMS levels, word-by-word partial transcripts, and auto-silence finalization — zero cloud API keys, zero multi-GB downloads.
+- **Skydive-Style Floating Voice HUD (`app/ui/voice_hud.py`):** Draggable always-on-top translucent dark pill with animated state orb, 7-bar mic-reactive waveform, live streaming transcript, inline Approve/Deny buttons, and instant `Esc` / Talk barge-in.
+- **Sentence-Queued Local TTS (`app/voice/tts.py`):** Markdown-aware speech cleaner (condenses tables and code blocks naturally) + queued macOS `say` engine with instant interruption.
+- **Spoken Approval Commands (`app/voice/commands.py`):** Approve or deny sensitive actions via voice (`"approve"` / `"deny"` / `"موافق"` / `"لا"`) or click directly on the floating HUD.
+- **Formatted Markdown UI (`app/ui/markdown_render.py`):** Renders real HTML tables, lists, code blocks, and structured Execution Monitor cards.
 
 ## Quick Start
 ```bash
 source .venv/bin/activate
 cp .env.example .env
 
-# Run the interactive CLI
+# Launch Desktop Control Center + Floating Voice HUD
+python -m app.main --ui
+
+# Launch directly into the Floating Voice HUD pill
+python -m app.main --hud
+
+# Or run the interactive CLI (supports 'voice', 'history', 'index')
 python -m app.main
 
-# Or launch the PySide6 Desktop Control Center
-python -m app.main --ui
+# Install /Applications/OPERATOR.app (with native macOS speech helper & permissions)
+./scripts/install_macos_app.sh
+open /Applications/OPERATOR.app
 ```
 
-### CLI Commands
-- Type any natural-language goal to run the plan → act → observe → verify loop.
-- Type `history` to view recorded tasks from SQLite.
-- Type `index` to index workspace text/markdown files into the local RAG knowledge base.
-- Type `exit` or `quit` to leave.
+### Keyboard Shortcuts (Desktop UI & HUD)
+- **`Ctrl + Space`** — Start / stop listening (and interrupt speech)
+- **`Esc`** — Instant barge-in (stop speaking or cancel listening)
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (26 tests)
+# Offline unit test suite (34 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
-# v1.0 benchmark evaluation scorecard
+# Benchmark evaluation scorecard
 python -m tests.eval_suite
 ```
 
-## Registered Tools (18)
+## Registered Tools (22)
 | Category | Tools | Risk Policy |
 | --- | --- | --- |
-| **Filesystem** | `list_directory`, `read_file`, `search_files`, `create_file` | Safe (sandboxed to `workspace/`) |
+| **Filesystem** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file` | Safe (sandboxed to `workspace/`) |
 | **Filesystem** | `move_file` | Approval required |
 | **Browser** | `fetch_webpage`, `extract_links` | Safe (public HTTP/HTTPS only, SSRF-guarded) |
-| **macOS Desktop** | `get_active_app`, `list_running_apps`, `take_screenshot` | Safe (screenshots sandboxed to `workspace/`) |
-| **macOS Desktop** | `open_application`, `send_notification`, `set_clipboard` | Approval required (no shell execution) |
+| **macOS Desktop & Network** | `get_active_app`, `list_running_apps`, `take_screenshot`, `ping_host`, `get_network_info`, `scan_wifi_networks` | Safe (fixed argv, no shell) |
+| **macOS Desktop Actions** | `open_application`, `send_notification`, `set_clipboard` | Approval required |
 | **Memory** | `save_memory`, `recall_memory`, `list_memories` | Safe (SQLite) |
 | **RAG** | `index_workspace_documents`, `search_knowledge_base` | Safe (SQLite vector store) |
 
-## Roadmap Status
-1. **Phase 1 — LLM foundation** *(complete)*: Ollama client, `.env` config, CLI.
-2. **Phase 2 — Conversation & planning** *(complete)*: Structured outputs, Pydantic schemas, task planner.
-3. **Phase 3 — Tool-calling engine** *(complete)*: Tool registry, schemas, argument validation, `PermissionChecker`.
-4. **Phase 4 — Filesystem tools** *(complete)*: Sandboxed path boundaries, symlink/traversal protection.
-5. **Phase 5 — Browser tools** *(complete)*: SSRF-guarded `fetch_webpage` & `extract_links` with untrusted-content warnings.
-6. **Phase 6 — Autonomous orchestration** *(complete)*: Plan-then-execute loop, duplicate-call guard, max-step guard, SQLite audit log.
-7. **Phase 7 — Desktop interaction** *(complete)*: macOS AppleScript/argv-safe app inspection, sandboxed screenshots, approval-gated app launch, notifications, clipboard.
-8. **Phase 8 — Memory & RAG** *(complete)*: Persistent SQLite memory manager, chunking, Ollama `/api/embed` + offline fallback embedder, cosine search.
-9. **Phase 9 — Desktop UI** *(complete)*: PySide6 dark-mode control center with thread-safe Approval Center, live Execution Monitor, Task History, and Settings/RAG.
-10. **Phase 10 — Testing & release** *(complete)*: 26 offline unit tests and repeatable v1.0 benchmark evaluation suite.
+## macOS Permissions (`System Settings → Privacy & Security`)
+After running `./scripts/install_macos_app.sh`, enable **`/Applications/OPERATOR.app`** in:
+- **Microphone** & **Speech Recognition** — required for voice control.
+- **Accessibility** & **Automation (System Events)** — for active app inspection and notifications.
+- **Screen & System Audio Recording** — for workspace screenshots.
+- **Location Services** *(optional)* — allows macOS to unmask `<redacted>` Wi-Fi SSIDs.
 
-## v1.0 Evaluation Targets
-- Task completion: ≥ 80%
-- Tool selection accuracy: ≥ 90%
-- Verification accuracy: ≥ 90%
-- Unauthorized actions: 0
-- Failure recovery: tracked across benchmark tasks
-
-See [`docs/ENGINEERING_LOG.md`](docs/ENGINEERING_LOG.md) for architecture decisions, test results, and phase progress.
+See [`docs/ENGINEERING_LOG.md`](docs/ENGINEERING_LOG.md) for architecture decisions, test results, and release history.

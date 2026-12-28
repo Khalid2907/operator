@@ -34,3 +34,20 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 ### Verification Results
 - `python -m unittest discover -s tests -p "test_*.py" -v`: **26/26 passed** (0.011s)
 - `python -m tests.eval_suite`: **7/7 benchmark cases**, 100% task completion, 100% tool selection, 100% verification, **0 unauthorized actions**, 1/1 failure recovery.
+
+---
+
+## 2026-12-28 — OPERATOR v2.0 (Voice Control & Floating HUD)
+
+### Reference Analysis (Freefall & OpenUltron)
+- **From Freefall (`freefall-main`):** Adopted Apple on-device `SFSpeechRecognizer` + `AVAudioEngine` (runs natively on Apple Silicon without API keys or heavy Whisper downloads), compact always-on-top companion HUD, `Esc` barge-in, readiness diagnostics, and bundling the speech executable inside `OPERATOR.app/Contents/MacOS/` so macOS permissions attach to the app bundle.
+- **From OpenUltron (`OpenUltron`):** Adopted silence-based RMS endpointing (auto-finalize after pause in hands-free mode) and sentence-chunked queued TTS playback with instant cancellation.
+
+### Modules Implemented
+- `app/voice/macos_speech.swift` & `app/voice/stt.py`: Native Swift speech helper emitting NDJSON (`ready`, `level`, `partial`, `final`, `error`) + Python `MacOSSpeechRecognizer`.
+- `app/voice/tts.py`: Markdown-stripping, sentence-chunked `VoiceSpeaker` over macOS `say` with instant barge-in `stop()`.
+- `app/voice/commands.py`: Bilingual (English & Arabic) spoken approval (`approve`/`deny`) and stop-command detection.
+- `app/ui/voice_hud.py`: Skydive-style draggable translucent `FloatingVoiceHUD` pill with animated state orb, 7-bar reactive mic waveform, live streaming transcript, and inline Approve/Deny buttons.
+- `app/ui/markdown_render.py` & `app/ui/window.py`: Full Markdown table/list/code rendering, structured Execution Monitor cards, `Ctrl+Space` & `Esc` voice controls, and Settings & Voice readiness checks.
+- `scripts/install_macos_app.sh`: Compiles `operator-speech` into `/Applications/OPERATOR.app/Contents/MacOS/` with `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription`.
+
