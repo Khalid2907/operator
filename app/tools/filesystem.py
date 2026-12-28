@@ -39,6 +39,14 @@ class SearchFilesArgs(BaseModel):
     )
 
 
+class CreateDirectoryArgs(BaseModel):
+    path: str = Field(
+        ...,
+        min_length=1,
+        description="Relative path for the new directory inside the workspace",
+    )
+
+
 class CreateFileArgs(BaseModel):
     path: str = Field(..., min_length=1, description="Relative path for the new text file")
     content: str = Field(default="", description="Text content to write into the file")
@@ -99,6 +107,15 @@ def register_filesystem_tools(registry: ToolRegistry, allowed_root: Path) -> Non
                 matches.append(str(item.relative_to(root)))
         return matches
 
+    def create_directory(path: str) -> str:
+        target = _resolve_safe_path(path, root)
+        if target.exists() and not target.is_dir():
+            raise FileExistsError(
+                f"A file already exists at '{path}'; cannot create directory."
+            )
+        target.mkdir(parents=True, exist_ok=True)
+        return f"Created directory '{target.relative_to(root)}'."
+
     def create_file(path: str, content: str = "") -> str:
         target = _resolve_safe_path(path, root)
         if target.exists():
@@ -144,6 +161,15 @@ def register_filesystem_tools(registry: ToolRegistry, allowed_root: Path) -> Non
             description="Find files inside the workspace matching a glob pattern (e.g. '*.pdf').",
             args_model=SearchFilesArgs,
             handler=search_files,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="create_directory",
+            description="Create a new folder (directory) inside the workspace.",
+            args_model=CreateDirectoryArgs,
+            handler=create_directory,
             risk_level="safe",
         )
     )
