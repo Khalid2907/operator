@@ -19,6 +19,7 @@ class OllamaClient:
         messages: list[dict[str, Any]],
         *,
         think: bool | None = None,
+        format: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send a full message history (system/user/assistant/tool) to Ollama."""
         url = f"{self.base_url}/api/chat"
@@ -30,6 +31,8 @@ class OllamaClient:
         }
         if think is not None:
             payload["think"] = think
+        if format is not None:
+            payload["format"] = format
 
         response = requests.post(
             url,
@@ -47,6 +50,7 @@ class OllamaClient:
         *,
         system_prompt: str | None = None,
         think: bool | None = None,
+        format: dict[str, Any] | None = None,
     ) -> str:
         """Convenience wrapper for single-turn text prompts."""
         messages: list[dict[str, Any]] = []
@@ -54,5 +58,5 @@ class OllamaClient:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": message})
 
-        reply = self.chat_messages(messages, think=think)
+        reply = self.chat_messages(messages, think=think, format=format)
         return reply.get("content", "")
