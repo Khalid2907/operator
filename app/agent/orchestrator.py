@@ -59,8 +59,11 @@ class Orchestrator:
     def _format_plan(self, plan: ExecutionPlan) -> str:
         lines = [f"Goal: {plan.goal}"]
         for step in plan.steps:
-            flag = " [APPROVAL]" if step.requires_approval else ""
-            lines.append(f"  {step.step_number}. [{step.tool}]{flag} {step.action}")
+            if step.tool == "none":
+                lines.append(f"  {step.step_number}. (direct response) {step.action}")
+            else:
+                flag = " [APPROVAL]" if step.requires_approval else ""
+                lines.append(f"  {step.step_number}. [{step.tool}]{flag} {step.action}")
         return "\n".join(lines)
 
     def run(self, goal: str) -> str:
@@ -101,7 +104,7 @@ class Orchestrator:
             if mem_ctx:
                 messages.append({"role": "system", "content": mem_ctx})
         messages.append({"role": "user", "content": goal})
-        if plan is not None:
+        if plan is not None and any(step.tool != "none" for step in plan.steps):
             messages.append(
                 {
                     "role": "system",
@@ -113,7 +116,7 @@ class Orchestrator:
             )
 
         tools = self.registry.to_ollama_tools()
-        last_failed_signature: str | None = None
+        last_blocked_signature: str | None = None
         steps_used = 0
 
         try:
@@ -151,12 +154,13 @@ class Orchestrator:
                     )
 
                     outcome: dict[str, Any]
-                    if signature == last_failed_signature:
+                    if signature == last_blocked_signature:
                         outcome = {
                             "ok": False,
                             "error": (
-                                "Duplicate failed tool call blocked. "
-                                "Try different arguments, a different tool, or stop and explain the failure."
+                                "Duplicate tool call blocked by loop guard. "
+                                "Do not repeat the same call; use a different tool, "
+                                "different arguments, or provide your final answer."
                             ),
                             "risk_level": None,
                             "decision": "loop_guard_blocked",
@@ -174,10 +178,10 @@ class Orchestrator:
                             f"[Step {step}] Result ({status}, {outcome.get('duration_ms', 0)}ms): "
                             f"{outcome}"
                         )
-                        if outcome.get("ok"):
-                            last_failed_signature = None
+                        if (not outcome.get("ok")) or outcome.get("risk_level") == "approval_required":
+                            last_blocked_signature = signature
                         else:
-                            last_failed_signature = signature
+                            last_blocked_signature = None
 
                     if self.store is not None and task_id is not None:
                         self.store.log_tool_event(
