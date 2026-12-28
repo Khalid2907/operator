@@ -1,13 +1,17 @@
 import json
+import time
 from typing import Any
 
+from app.agent.planner import Planner
 from app.llm.ollama_client import OllamaClient
+from app.llm.schemas import ExecutionPlan
 from app.security.permissions import PermissionChecker
+from app.storage.database import TaskStore
 from app.tools.registry import ToolRegistry
 
 
 class Orchestrator:
-    """Runs the observe -> think -> act -> verify agent loop."""
+    """Runs plan-then-execute with observe -> think -> act -> verify and auditing."""
 
     def __init__(
         self,
@@ -15,52 +19,172 @@ class Orchestrator:
         registry: ToolRegistry,
         permissions: PermissionChecker,
         system_prompt: str,
+        *,
+        planner: Planner | None = None,
+        store: TaskStore | None = None,
         max_steps: int = 8,
     ) -> None:
         self.client = client
         self.registry = registry
         self.permissions = permissions
         self.system_prompt = system_prompt
+        self.planner = planner
+        self.store = store
         self.max_steps = max_steps
 
+    def _format_plan(self, plan: ExecutionPlan) -> str:
+        lines = [f"Goal: {plan.goal}"]
+        for step in plan.steps:
+            flag = " [APPROVAL]" if step.requires_approval else ""
+            lines.append(f"  {step.step_number}. [{step.tool}]{flag} {step.action}")
+        return "\n".join(lines)
+
     def run(self, goal: str) -> str:
-        """Execute a multi-step task until the model finishes or hits max_steps."""
+        """Execute a task with optional planning, loop guards, and SQLite auditing."""
+        started = time.perf_counter()
+
+        def _elapsed_ms() -> int:
+            return int((time.perf_counter() - started) * 1000)
+
+        plan: ExecutionPlan | None = None
+        plan_json: str | None = None
+        if self.planner is not None:
+            try:
+                plan = self.planner.create_plan(goal)
+                plan_json = plan.model_dump_json()
+                print("\n[PLAN]")
+                print(self._format_plan(plan))
+                print()
+            except Exception as exc:
+                print(f"[PLAN] Skipped planning due to error: {exc}\n")
+
+        task_id: int | None = None
+        if self.store is not None:
+            task_id = self.store.start_task(
+                goal=goal,
+                model=self.client.model,
+                plan_json=plan_json,
+            )
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": goal},
         ]
-        tools = self.registry.to_ollama_tools()
-
-        for step in range(1, self.max_steps + 1):
-            reply = self.client.chat_messages(
-                messages,
-                tools=tools,
-                think=False,
+        if plan is not None:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "Follow this execution plan as a guide, adjusting if tool "
+                        f"outputs show something different:\n{self._format_plan(plan)}"
+                    ),
+                }
             )
-            messages.append(reply)
 
-            tool_calls = reply.get("tool_calls") or []
-            if not tool_calls:
-                return reply.get("content", "").strip()
+        tools = self.registry.to_ollama_tools()
+        last_failed_signature: str | None = None
+        steps_used = 0
 
-            for call in tool_calls:
-                fn = call["function"]
-                name = fn["name"]
-                raw_args = fn.get("arguments", {})
-
-                print(f"[Step {step}] Tool call: {name}({raw_args})")
-                outcome = self.registry.execute(name, raw_args, self.permissions)
-                status = "OK" if outcome.get("ok") else "ERROR"
-                print(f"[Step {step}] Result ({status}): {outcome}")
-
-                messages.append(
-                    {
-                        "role": "tool",
-                        "content": json.dumps(outcome, ensure_ascii=False),
-                    }
+        try:
+            for step in range(1, self.max_steps + 1):
+                steps_used = step
+                reply = self.client.chat_messages(
+                    messages,
+                    tools=tools,
+                    think=False,
                 )
+                messages.append(reply)
 
-        return (
-            f"Stopped after {self.max_steps} steps before finishing. "
-            "Check the step log above for what completed."
-        )
+                tool_calls = reply.get("tool_calls") or []
+                if not tool_calls:
+                    answer = reply.get("content", "").strip()
+                    if self.store is not None and task_id is not None:
+                        self.store.finish_task(
+                            task_id=task_id,
+                            status="completed",
+                            final_answer=answer,
+                            total_steps=steps_used,
+                            duration_ms=_elapsed_ms(),
+                        )
+                    return answer
+
+                for call in tool_calls:
+                    fn = call["function"]
+                    name = fn["name"]
+                    raw_args = fn.get("arguments", {}) or {}
+                    signature = json.dumps(
+                        {"name": name, "args": raw_args},
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+
+                    if signature == last_failed_signature:
+                        outcome = {
+                            "ok": False,
+                            "error": (
+                                "Duplicate failed tool call blocked. "
+                                "Try different arguments, a different tool, or stop and explain the failure."
+                            ),
+                            "risk_level": None,
+                            "decision": "loop_guard_blocked",
+                            "duration_ms": 0,
+                        }
+                    else:
+                        print(f"[Step {step}] Tool call: {name}({raw_args})")
+                        outcome = self.registry.execute(
+                            name, raw_args, self.permissions
+                        )
+                        status = "OK" if outcome.get("ok") else "ERROR"
+                        print(
+                            f"[Step {step}] Result ({status}, {outcome.get('duration_ms', 0)}ms): "
+                            f"{outcome}"
+                        )
+                        if outcome.get("ok"):
+                            last_failed_signature = None
+                        else:
+                            last_failed_signature = signature
+
+                    if self.store is not None and task_id is not None:
+                        self.store.log_tool_event(
+                            task_id=task_id,
+                            step_number=step,
+                            tool_name=name,
+                            arguments=raw_args,
+                            risk_level=outcome.get("risk_level"),
+                            decision=outcome.get("decision"),
+                            ok=bool(outcome.get("ok")),
+                            result=outcome.get("result", outcome.get("error")),
+                            duration_ms=int(outcome.get("duration_ms", 0)),
+                        )
+
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "content": json.dumps(outcome, ensure_ascii=False),
+                        }
+                    )
+
+            stop_msg = (
+                f"Stopped after {self.max_steps} steps before finishing. "
+                "Check the step log above for what completed."
+            )
+            if self.store is not None and task_id is not None:
+                self.store.finish_task(
+                    task_id=task_id,
+                    status="max_steps",
+                    final_answer=stop_msg,
+                    total_steps=steps_used,
+                    duration_ms=_elapsed_ms(),
+                )
+            return stop_msg
+
+        except Exception as exc:
+            if self.store is not None and task_id is not None:
+                self.store.finish_task(
+                    task_id=task_id,
+                    status="failed",
+                    final_answer=str(exc),
+                    total_steps=steps_used,
+                    duration_ms=_elapsed_ms(),
+                )
+            raise
