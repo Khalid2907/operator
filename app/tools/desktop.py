@@ -1,0 +1,214 @@
+import re
+import subprocess
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from app.tools.filesystem import _resolve_safe_path
+from app.tools.registry import ToolRegistry, ToolSpec
+
+_SAFE_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,80}$")
+MAX_CLIPBOARD_CHARS = 10_000
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _default_runner(
+    cmd: list[str],
+    *,
+    input_text: str | None = None,
+    timeout: int = 10,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _validate_app_name(app_name: str) -> str:
+    cleaned = app_name.strip()
+    if not _SAFE_APP_NAME_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid application name '{app_name}': only letters, digits, spaces, '.', '_', '+', '-' are allowed."
+        )
+    return cleaned
+
+
+class EmptyDesktopArgs(BaseModel):
+    pass
+
+
+class TakeScreenshotArgs(BaseModel):
+    filename: str = Field(
+        default="",
+        description="Optional relative PNG path inside workspace (e.g. 'screenshots/screen.png'). Defaults to a timestamped file.",
+    )
+
+
+class OpenApplicationArgs(BaseModel):
+    app_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=80,
+        description="Name of the macOS application to open or focus (e.g. 'Notes', 'Safari', 'Calculator').",
+    )
+
+
+class SendNotificationArgs(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120, description="Notification title")
+    message: str = Field(..., min_length=1, max_length=500, description="Notification body text")
+
+
+class SetClipboardArgs(BaseModel):
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_CLIPBOARD_CHARS,
+        description="Plain text to copy to the macOS clipboard",
+    )
+
+
+def register_desktop_tools(
+    registry: ToolRegistry,
+    allowed_root: Path,
+    *,
+    runner: CommandRunner = _default_runner,
+) -> None:
+    """Register macOS desktop inspection and approval-gated interaction tools.
+
+    No arbitrary shell execution is exposed; every command uses fixed argv lists.
+    """
+    root = allowed_root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+
+    def get_active_app() -> str:
+        script = (
+            'tell application "System Events" to get name of first '
+            "application process whose frontmost is true"
+        )
+        proc = runner(["osascript", "-e", script], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to query active macOS app.")
+        return proc.stdout.strip()
+
+    def list_running_apps() -> list[str]:
+        script = (
+            'tell application "System Events" to get name of every '
+            "application process whose background only is false"
+        )
+        proc = runner(["osascript", "-e", script], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to list running macOS apps.")
+        raw = proc.stdout.strip()
+        if not raw:
+            return []
+        return [item.strip() for item in raw.split(",") if item.strip()]
+
+    def take_screenshot(filename: str = "") -> dict[str, Any]:
+        rel_name = filename.strip()
+        if not rel_name:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            rel_name = f"screenshots/screenshot_{stamp}.png"
+        if not rel_name.lower().endswith(".png"):
+            rel_name = f"{rel_name}.png"
+
+        target = _resolve_safe_path(rel_name, root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        proc = runner(["screencapture", "-x", str(target)], timeout=15)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "screencapture failed.")
+
+        return {
+            "saved_path": str(target.relative_to(root)),
+            "exists": target.exists(),
+        }
+
+    def open_application(app_name: str) -> str:
+        safe_name = _validate_app_name(app_name)
+        proc = runner(["open", "-a", safe_name], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                proc.stderr.strip() or f"Could not open application '{safe_name}'."
+            )
+        return f"Opened application '{safe_name}'."
+
+    def send_notification(title: str, message: str) -> str:
+        # Pass title & message via argv so AppleScript cannot be injected.
+        script = (
+            "on run argv\n"
+            "  display notification (item 2 of argv) with title (item 1 of argv)\n"
+            "end run"
+        )
+        proc = runner(["osascript", "-e", script, title, message], timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to send macOS notification.")
+        return f"Notification sent: '{title}'."
+
+    def set_clipboard(text: str) -> str:
+        proc = runner(["pbcopy"], input_text=text, timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "Failed to write to clipboard.")
+        return f"Copied {len(text)} characters to clipboard."
+
+    registry.register(
+        ToolSpec(
+            name="get_active_app",
+            description="Get the name of the currently focused macOS application.",
+            args_model=EmptyDesktopArgs,
+            handler=get_active_app,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="list_running_apps",
+            description="List currently running visible macOS applications.",
+            args_model=EmptyDesktopArgs,
+            handler=list_running_apps,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="take_screenshot",
+            description="Capture a macOS screenshot and save it as a PNG inside the workspace.",
+            args_model=TakeScreenshotArgs,
+            handler=take_screenshot,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_application",
+            description="Open or bring to front a macOS application by name (requires approval).",
+            args_model=OpenApplicationArgs,
+            handler=open_application,
+            risk_level="approval_required",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="send_notification",
+            description="Display a macOS desktop notification (requires approval).",
+            args_model=SendNotificationArgs,
+            handler=send_notification,
+            risk_level="approval_required",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="set_clipboard",
+            description="Copy text into the macOS system clipboard (requires approval).",
+            args_model=SetClipboardArgs,
+            handler=set_clipboard,
+            risk_level="approval_required",
+        )
+    )
