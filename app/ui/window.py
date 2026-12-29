@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -281,6 +282,7 @@ class RivoMainWindow(QMainWindow):
         self._init_hud()
         self._init_shortcuts()
         self._refresh_history()
+        self._refresh_memory_table()
         self._refresh_settings_info()
         self._warm_up_model_async()
 
@@ -406,6 +408,7 @@ class RivoMainWindow(QMainWindow):
         self.tabs.addTab(self._build_workspace_tab(), "Workspace")
         self.tabs.addTab(self._build_approval_tab(), "Approval Center")
         self.tabs.addTab(self._build_history_tab(), "Task History")
+        self.tabs.addTab(self._build_memory_tab(), "Personal Memory")
         self.tabs.addTab(self._build_settings_tab(), "Settings & Voice")
         root_layout.addWidget(self.tabs)
 
@@ -554,6 +557,94 @@ class RivoMainWindow(QMainWindow):
         self.history_events_view = QTextEdit()
         self.history_events_view.setReadOnly(True)
         layout.addWidget(self.history_events_view)
+        return tab
+
+    def _build_memory_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Category:"))
+        self.mem_category_combo = QComboBox()
+        self.mem_category_combo.addItems(
+            [
+                "all",
+                "identity",
+                "education",
+                "career",
+                "skills",
+                "communication_style",
+                "preferences",
+                "projects",
+                "business",
+                "technical_environment",
+                "financial_context",
+                "goals",
+                "historical_context",
+            ]
+        )
+        self.mem_category_combo.currentTextChanged.connect(self._refresh_memory_table)
+
+        self.mem_query_input = QLineEdit()
+        self.mem_query_input.setPlaceholderText(
+            "Test contextual retrieval (e.g. 'agency' or 'debug my Python code')…"
+        )
+        self.mem_query_input.returnPressed.connect(self._on_test_memory_retrieval)
+
+        search_btn = QPushButton("Test Retrieval")
+        search_btn.clicked.connect(self._on_test_memory_retrieval)
+
+        refresh_btn = QPushButton("Show All")
+        refresh_btn.setObjectName("secondaryBtn")
+        refresh_btn.clicked.connect(self._refresh_memory_table)
+
+        top.addWidget(self.mem_category_combo)
+        top.addWidget(self.mem_query_input, stretch=1)
+        top.addWidget(search_btn)
+        top.addWidget(refresh_btn)
+        layout.addLayout(top)
+
+        self.memory_table = QTableWidget(0, 6)
+        self.memory_table.setAlternatingRowColors(True)
+        self.memory_table.verticalHeader().setVisible(False)
+        self.memory_table.verticalHeader().setDefaultSectionSize(28)
+        self.memory_table.setHorizontalHeaderLabels(
+            ["ID", "Category", "Class", "Status", "Title", "Content"]
+        )
+        self.memory_table.horizontalHeader().setSectionResizeMode(
+            5, QHeaderView.ResizeMode.Stretch
+        )
+        self.memory_table.setColumnWidth(0, 155)
+        self.memory_table.setColumnWidth(1, 130)
+        self.memory_table.setColumnWidth(2, 95)
+        self.memory_table.setColumnWidth(3, 120)
+        self.memory_table.setColumnWidth(4, 180)
+        self.memory_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        layout.addWidget(self.memory_table)
+
+        btn_row = QHBoxLayout()
+        confirm_btn = QPushButton("Confirm Selected")
+        confirm_btn.clicked.connect(self._on_confirm_selected_memory)
+
+        delete_btn = QPushButton("Delete Selected")
+        delete_btn.setObjectName("dangerBtn")
+        delete_btn.clicked.connect(self._on_delete_selected_memory)
+
+        export_btn = QPushButton("Export JSON…")
+        export_btn.setObjectName("secondaryBtn")
+        export_btn.clicked.connect(self._on_export_memories)
+
+        self.mem_summary_label = QLabel("")
+        self.mem_summary_label.setStyleSheet("color:#94a3b8;")
+
+        btn_row.addWidget(confirm_btn)
+        btn_row.addWidget(delete_btn)
+        btn_row.addWidget(export_btn)
+        btn_row.addStretch()
+        btn_row.addWidget(self.mem_summary_label)
+        layout.addLayout(btn_row)
         return tab
 
     def _build_settings_tab(self) -> QWidget:
@@ -849,6 +940,7 @@ class RivoMainWindow(QMainWindow):
         self.send_btn.setEnabled(True)
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
         self._refresh_history()
+        self._refresh_memory_table()
         self._refresh_settings_info()
 
         if self.speaker.enabled:
@@ -976,6 +1068,80 @@ class RivoMainWindow(QMainWindow):
                 f"  result: {ev['result_json']}\n"
             )
         self.history_events_view.setPlainText("\n".join(lines))
+
+    def _refresh_memory_table(self) -> None:
+        cat = self.mem_category_combo.currentText()
+        records = self._rt["memory"].personal.list_records(
+            category=None if cat == "all" else cat,
+            limit=300,
+        )
+        self._populate_memory_rows(
+            [(r.memory_id, r.category, r.classification, r.status, r.title, r.content) for r in records]
+        )
+        self.mem_summary_label.setText(f"Showing {len(records)} local memory records")
+
+    def _on_test_memory_retrieval(self) -> None:
+        query = self.mem_query_input.text().strip()
+        if not query:
+            self._refresh_memory_table()
+            return
+        hits = self._rt["memory"].retrieve_relevant(query, top_k=8)
+        self._populate_memory_rows(
+            [
+                (
+                    h.record.memory_id,
+                    h.record.category,
+                    f"{h.record.classification} ({h.score})",
+                    h.matched_via,
+                    h.record.title,
+                    h.record.content,
+                )
+                for h in hits
+            ]
+        )
+        self.mem_summary_label.setText(f"Retrieved {len(hits)} relevant memories for '{query}'")
+
+    def _populate_memory_rows(self, rows: list[tuple[str, str, str, str, str, str]]) -> None:
+        self.memory_table.setRowCount(len(rows))
+        for r_idx, vals in enumerate(rows):
+            for c_idx, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                item.setFlags(item.flags() ^ Qt.ItemFlag.ItemIsEditable)
+                self.memory_table.setItem(r_idx, c_idx, item)
+
+    def _selected_memory_id(self) -> str | None:
+        rows = self.memory_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.memory_table.item(rows[0].row(), 0)
+        return item.text() if item is not None else None
+
+    def _on_confirm_selected_memory(self) -> None:
+        mem_id = self._selected_memory_id()
+        if not mem_id:
+            return
+        self._rt["memory"].personal.confirm_memory(mem_id)
+        self._refresh_memory_table()
+
+    def _on_delete_selected_memory(self) -> None:
+        mem_id = self._selected_memory_id()
+        if not mem_id:
+            return
+        self._rt["memory"].delete(mem_id)
+        self._refresh_memory_table()
+
+    def _on_export_memories(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Personal Memory",
+            "rivo_personal_memory.json",
+            "JSON Files (*.json)",
+        )
+        if not path:
+            return
+        bundle = self._rt["memory"].personal.export_json_bundle(include_restricted=False)
+        Path(path).write_text(bundle, encoding="utf-8")
+        QMessageBox.information(self, "Export Complete", f"Exported personal memory to {path}")
 
     def _on_apply_settings(self) -> None:
         if self._worker is not None and self._worker.isRunning():

@@ -43,6 +43,7 @@ def build_runtime(
     resolved_db = db_path or Path(
         os.getenv("RIVO_DB_PATH") or os.getenv("OPERATOR_DB_PATH", "data/rivo.db")
     )
+    resolved_mem_dir = Path(os.getenv("RIVO_MEMORY_DIR", "data/personal_memory"))
 
     client = OllamaClient(
         model=resolved_model,
@@ -52,7 +53,7 @@ def build_runtime(
     planner = Planner(client=client)
     checker = permissions or PermissionChecker()
     store = TaskStore(db_path=resolved_db)
-    memory = MemoryManager(db_path=resolved_db)
+    memory = MemoryManager(db_path=resolved_db, memory_dir=resolved_mem_dir)
     kb = KnowledgeBase(
         db_path=resolved_db,
         embedder=OllamaEmbedder(client=client, model=embed_model),
@@ -138,6 +139,25 @@ def run_cli() -> None:
                 break
             if goal.lower() == "history":
                 print_history(store)
+                continue
+            if goal.lower().startswith("memory"):
+                q = goal[6:].strip()
+                if q:
+                    hits = memory.retrieve_relevant(q, top_k=6)
+                    if not hits:
+                        print("No matching personal memories.\n")
+                    else:
+                        print(f"\nRetrieved {len(hits)} memories for '{q}':")
+                        for h in hits:
+                            print(
+                                f"  [{h.record.classification}] ({h.record.category}) "
+                                f"{h.record.title} (score={h.score}, via={h.matched_via})"
+                            )
+                        print()
+                else:
+                    counts = {k: v for k, v in memory.personal.category_counts().items() if v > 0}
+                    total = sum(counts.values())
+                    print(f"\nPersonal Memory: {total} active records — {counts}\n")
                 continue
             if goal.lower() == "index":
                 stats = kb.index_directory(rt["workspace"])

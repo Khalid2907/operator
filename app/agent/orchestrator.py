@@ -122,7 +122,7 @@ class Orchestrator:
             {"role": "system", "content": self.system_prompt},
         ]
         if self.memory is not None:
-            mem_ctx = self.memory.format_context()
+            mem_ctx = self.memory.format_context(query=goal)
             if mem_ctx:
                 messages.append({"role": "system", "content": mem_ctx})
         messages.append({"role": "user", "content": goal})
