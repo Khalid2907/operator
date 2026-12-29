@@ -319,7 +319,7 @@ class RivoMainWindow(QMainWindow):
         )
 
     def _close_runtime(self) -> None:
-        for key in ("store", "memory", "kb"):
+        for key in ("browser", "fs_index", "store", "memory", "kb"):
             obj = self._rt.get(key)
             if obj is not None:
                 try:
@@ -372,11 +372,11 @@ class RivoMainWindow(QMainWindow):
         self.quick_model_combo.currentTextChanged.connect(self._on_quick_model_changed)
 
         self.approval_mode_combo = QComboBox()
-        self.approval_mode_combo.addItems(["Standard", "Auto-Approve", "Strict"])
+        self.approval_mode_combo.addItems(["Balanced", "Autonomous", "Assisted"])
         self.approval_mode_combo.setToolTip(
-            "Standard: safe actions run immediately; sensitive ask once.\n"
-            "Auto-Approve: skip approval prompts (blocked tools stay blocked).\n"
-            "Strict: ask every time for sensitive tools."
+            "Balanced: routine actions run automatically; sensitive ask once.\n"
+            "Autonomous: runs permitted multi-step tasks (destructive deletes still ask; shell stays blocked).\n"
+            "Assisted: asks approval for mutating/interactive actions."
         )
         self.approval_mode_combo.currentTextChanged.connect(self._on_approval_mode_changed)
 
@@ -1003,11 +1003,14 @@ class RivoMainWindow(QMainWindow):
 
     def _on_approval_mode_changed(self, label: str) -> None:
         mapping: dict[str, ApprovalMode] = {
+            "Balanced": "balanced",
             "Standard": "standard",
+            "Autonomous": "autonomous",
             "Auto-Approve": "auto",
+            "Assisted": "assisted",
             "Strict": "strict",
         }
-        mode: ApprovalMode = mapping.get(label, "standard")
+        mode: ApprovalMode = mapping.get(label, "balanced")
         self._approval_mode = mode
         self._rt["permissions"].set_mode(mode)
         self._refresh_settings_info()

@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
+from app.computer.session_state import ComputerSessionState
 from app.llm.schemas import ExecutionPlan
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
@@ -61,6 +62,7 @@ class Orchestrator:
         planner: Planner | None = None,
         store: TaskStore | None = None,
         memory: MemoryManager | None = None,
+        session_state: ComputerSessionState | None = None,
         on_event: EventCallback | None = None,
         max_steps: int = 8,
     ) -> None:
@@ -71,6 +73,7 @@ class Orchestrator:
         self.planner = planner
         self.store = store
         self.memory = memory
+        self.session_state = session_state or ComputerSessionState()
         self.on_event = on_event
         self.max_steps = max_steps
 
@@ -125,6 +128,9 @@ class Orchestrator:
             mem_ctx = self.memory.format_context(query=goal)
             if mem_ctx:
                 messages.append({"role": "system", "content": mem_ctx})
+        session_ctx = self.session_state.format_prompt_context()
+        if session_ctx:
+            messages.append({"role": "system", "content": session_ctx})
         messages.append({"role": "user", "content": goal})
         if plan is not None and any(step.tool != "none" for step in plan.steps):
             messages.append(
@@ -195,6 +201,16 @@ class Orchestrator:
                             name, raw_args, self.permissions
                         )
                         status = "OK" if outcome.get("ok") else "ERROR"
+                        self.session_state.record_tool_outcome(name, raw_args, outcome)
+                        if not outcome.get("ok"):
+                            outcome = {
+                                **outcome,
+                                "recovery_hint": (
+                                    "Inspect the error carefully. If a macOS permission is missing, "
+                                    "report the exact System Settings permission needed; if a UI element "
+                                    "changed, re-observe before retrying; never claim the action succeeded."
+                                ),
+                            }
                         self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": outcome})
                         print(
                             f"[Step {step}] Result ({status}, {outcome.get('duration_ms', 0)}ms): "

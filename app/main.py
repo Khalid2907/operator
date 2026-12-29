@@ -8,6 +8,11 @@ from dotenv import load_dotenv
 from app.agent.memory import MemoryManager, register_memory_tools
 from app.agent.orchestrator import EventCallback, Orchestrator
 from app.agent.planner import Planner
+from app.computer.controllers import BrowserController, DesktopController
+from app.computer.fs_index import FilesystemIndex
+from app.computer.native import NativeBridge
+from app.computer.perception import PerceptionEngine
+from app.computer.session_state import ComputerSessionState
 from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
 from app.rag.embeddings import OllamaEmbedder
@@ -15,6 +20,7 @@ from app.rag.retrieval import KnowledgeBase, register_rag_tools
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
 from app.tools.browser import register_browser_tools
+from app.tools.computer import register_computer_tools
 from app.tools.desktop import register_desktop_tools
 from app.tools.filesystem import register_filesystem_tools
 from app.tools.registry import ToolRegistry
@@ -51,7 +57,8 @@ def build_runtime(
         timeout=resolved_timeout,
     )
     planner = Planner(client=client)
-    checker = permissions or PermissionChecker()
+    policy_path = Path(os.getenv("RIVO_AUTONOMY_POLICY", "data/autonomy_policy.json"))
+    checker = permissions or PermissionChecker(policy_file=policy_path)
     store = TaskStore(db_path=resolved_db)
     memory = MemoryManager(db_path=resolved_db, memory_dir=resolved_mem_dir)
     kb = KnowledgeBase(
@@ -59,10 +66,25 @@ def build_runtime(
         embedder=OllamaEmbedder(client=client, model=embed_model),
     )
 
+    native = NativeBridge()
+    perception = PerceptionEngine(resolved_workspace, native=native, ollama_client=client)
+    desktop_ctrl = DesktopController(native=native)
+    browser_ctrl = BrowserController(resolved_workspace, headless=True)
+    fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=[resolved_workspace])
+    session_state = ComputerSessionState()
+
     registry = ToolRegistry()
     register_filesystem_tools(registry, resolved_workspace)
     register_browser_tools(registry)
     register_desktop_tools(registry, resolved_workspace)
+    register_computer_tools(
+        registry,
+        workspace_root=resolved_workspace,
+        perception=perception,
+        desktop=desktop_ctrl,
+        browser=browser_ctrl,
+        fs_index=fs_index,
+    )
     register_memory_tools(registry, memory)
     register_rag_tools(registry, kb, resolved_workspace)
 
@@ -74,6 +96,7 @@ def build_runtime(
         planner=planner,
         store=store,
         memory=memory,
+        session_state=session_state,
         on_event=on_event,
     )
 
@@ -89,6 +112,11 @@ def build_runtime(
         "store": store,
         "memory": memory,
         "kb": kb,
+        "perception": perception,
+        "desktop_ctrl": desktop_ctrl,
+        "browser": browser_ctrl,
+        "fs_index": fs_index,
+        "session_state": session_state,
         "registry": registry,
         "agent": agent,
     }
@@ -203,6 +231,8 @@ def run_cli() -> None:
             except Exception as exc:
                 print(f"\n[Error] {exc}\n")
     finally:
+        rt["browser"].close()
+        rt["fs_index"].close()
         store.close()
         memory.close()
         kb.close()

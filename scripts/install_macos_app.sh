@@ -21,6 +21,16 @@ if [[ -f "${SPEECH_SRC}" ]]; then
         -framework AVFoundation -framework Speech -framework Foundation
 fi
 
+# Pre-compile native macOS computer-use helper (AX, CGEvent, Vision OCR) so
+# Accessibility and Screen Recording permissions attach cleanly to Rivo.app.
+COMPUTER_SRC="${PROJECT_DIR}/app/computer/native/rivo_computer.swift"
+COMPUTER_BIN="${MACOS_DIR}/rivo-computer"
+if [[ -f "${COMPUTER_SRC}" ]]; then
+    echo "Compiling native macOS computer-use helper into ${COMPUTER_BIN}..."
+    swiftc -O "${COMPUTER_SRC}" -o "${COMPUTER_BIN}" \
+        -framework AppKit -framework ApplicationServices -framework Vision
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -60,6 +70,7 @@ cat > "${MACOS_DIR}/Rivo" <<LAUNCHER
 #!/usr/bin/env bash
 set -euo pipefail
 export RIVO_SPEECH_BIN="${SPEECH_BIN}"
+export RIVO_COMPUTER_BIN="${COMPUTER_BIN}"
 cd "${PROJECT_DIR}"
 exec "${PROJECT_DIR}/.venv/bin/python" -m app.main --ui
 LAUNCHER
