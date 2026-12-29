@@ -1,0 +1,328 @@
+import base64
+import hashlib
+import importlib.util
+import re
+import subprocess
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.computer.native import NativeBackend, NativeBridge, NativeError
+from app.llm.ollama_client import OllamaClient
+from app.tools.filesystem import _resolve_safe_path
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _default_runner(cmd: list[str], *, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _image_dimensions(path: Path, runner: CommandRunner = _default_runner) -> dict[str, int]:
+    try:
+        proc = runner(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)], timeout=5)
+        if proc.returncode != 0:
+            return {}
+        w_m = re.search(r"pixelWidth:\s*(\d+)", proc.stdout)
+        h_m = re.search(r"pixelHeight:\s*(\d+)", proc.stdout)
+        out: dict[str, int] = {}
+        if w_m:
+            out["width_px"] = int(w_m.group(1))
+        if h_m:
+            out["height_px"] = int(h_m.group(1))
+        return out
+    except Exception:
+        return {}
+
+
+def compute_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class PerceptionEngine:
+    """macOS computer perception: screenshots, AX tree, Vision OCR, VLM analysis, visual diffing.
+
+    Never bypasses macOS privacy controls: checks Accessibility and Screen Recording status
+    before attempting restricted calls and returns structured `permission_required` diagnostics.
+    """
+
+    def __init__(
+        self,
+        workspace_root: Path,
+        *,
+        native: NativeBackend | None = None,
+        ollama_client: OllamaClient | None = None,
+        runner: CommandRunner = _default_runner,
+    ) -> None:
+        self.workspace_root = workspace_root.resolve()
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
+        self.native: NativeBackend = native or NativeBridge()
+        self.ollama = ollama_client
+        self._runner = runner
+
+    def check_permissions(self, *, prompt: bool = False) -> dict[str, Any]:
+        """Inspect current macOS TCC permissions and available perception backends."""
+        status: dict[str, Any] = {
+            "accessibility": False,
+            "screen_recording": False,
+            "automation_system_events": False,
+            "playwright_installed": False,
+            "display": {},
+            "remediation": [],
+        }
+        try:
+            native_status = self.native.call("status", {"prompt": prompt}, timeout=10)
+            status["accessibility"] = bool(native_status.get("accessibility", False))
+            status["screen_recording"] = bool(native_status.get("screen_recording", False))
+            status["display"] = native_status.get("display", {})
+            status["process"] = native_status.get("process", "")
+        except NativeError as exc:
+            status["native_error"] = str(exc)
+
+        try:
+            proc = self._runner(
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to get name of first application process whose frontmost is true',
+                ],
+                timeout=5,
+            )
+            status["automation_system_events"] = proc.returncode == 0
+        except Exception:
+            status["automation_system_events"] = False
+
+        status["playwright_installed"] = importlib.util.find_spec("playwright") is not None
+
+        remediation: list[str] = []
+        if not status["accessibility"]:
+            remediation.append(
+                "Enable Accessibility in System Settings -> Privacy & Security -> Accessibility "
+                "for Rivo.app (or the terminal/IDE launching Rivo) to inspect UI trees and send mouse/keyboard input."
+            )
+        if not status["screen_recording"]:
+            remediation.append(
+                "Enable Screen & System Audio Recording in System Settings -> Privacy & Security -> "
+                "Screen & System Audio Recording to capture desktop screenshots and read CGWindow titles."
+            )
+        status["remediation"] = remediation
+        return status
+
+    def get_active_window(self) -> dict[str, Any]:
+        """Return active app metadata plus focused window title/frame when AX is granted."""
+        return self.native.call("frontmost", timeout=10)
+
+    def list_windows(self, *, on_screen_only: bool = True) -> dict[str, Any]:
+        """List desktop windows (bounds & owning apps always available; titles require Screen Recording)."""
+        return self.native.call("windows", {"on_screen_only": on_screen_only}, timeout=10)
+
+    def capture_screen(
+        self,
+        *,
+        filename: str = "",
+        window_id: int | None = None,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> dict[str, Any]:
+        """Capture full screen, a specific window ID, or an (x, y, w, h) region inside workspace."""
+        rel_name = filename.strip()
+        if not rel_name:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+            rel_name = f"screenshots/capture_{stamp}.png"
+        if not rel_name.lower().endswith(".png"):
+            rel_name = f"{rel_name}.png"
+
+        target = _resolve_safe_path(rel_name, self.workspace_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = ["screencapture", "-x"]
+        mode = "full_screen"
+        if window_id is not None:
+            cmd.extend(["-l", str(int(window_id))])
+            mode = "window"
+        elif region is not None:
+            x, y, w, h = region
+            if w <= 0 or h <= 0:
+                raise ValueError("Region width and height must be positive integers.")
+            cmd.extend(["-R", f"{int(x)},{int(y)},{int(w)},{int(h)}"])
+            mode = "region"
+        cmd.append(str(target))
+
+        proc = self._runner(cmd, timeout=15)
+        if proc.returncode != 0 or not target.exists():
+            stderr = (proc.stderr or proc.stdout or "").strip()
+            hint = (
+                " Screen Recording permission is required in System Settings -> "
+                "Privacy & Security -> Screen & System Audio Recording."
+            )
+            raise PermissionError(
+                f"screencapture failed ({stderr or 'no image created'}).{hint}"
+            )
+
+        dims = _image_dimensions(target, runner=self._runner)
+        return {
+            "saved_path": str(target.relative_to(self.workspace_root)),
+            "absolute_path": str(target),
+            "mode": mode,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "size_bytes": target.stat().st_size,
+            "sha256": compute_file_sha256(target),
+            **dims,
+        }
+
+    def inspect_accessibility_tree(
+        self,
+        *,
+        app_name: str | None = None,
+        max_depth: int = 10,
+        max_nodes: int = 250,
+        interactive_only: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "max_depth": max(1, min(max_depth, 25)),
+            "max_nodes": max(10, min(max_nodes, 1000)),
+            "interactive_only": interactive_only,
+        }
+        if app_name:
+            params["app"] = app_name
+        return self.native.call("tree", params, timeout=20)
+
+    def find_ui_elements(
+        self,
+        query: str,
+        *,
+        app_name: str | None = None,
+        role: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"query": query, "limit": max(1, min(limit, 50))}
+        if app_name:
+            params["app"] = app_name
+        if role:
+            params["role"] = role
+        return self.native.call("find", params, timeout=20)
+
+    def ocr_screenshot(
+        self,
+        image_path: str,
+        *,
+        languages: list[str] | None = None,
+        fast: bool = False,
+    ) -> dict[str, Any]:
+        """Run native Apple Vision OCR on a workspace screenshot and return text + bounding boxes."""
+        target = _resolve_safe_path(image_path, self.workspace_root)
+        if not target.exists():
+            raise FileNotFoundError(f"Screenshot not found: '{image_path}'.")
+        started = time.perf_counter()
+        result = self.native.call(
+            "ocr",
+            {
+                "path": str(target),
+                "languages": languages or ["en-US", "ar-SA"],
+                "fast": fast,
+            },
+            timeout=30,
+        )
+        result["duration_ms"] = int((time.perf_counter() - started) * 1000)
+        result["full_text"] = "\n".join(line.get("text", "") for line in result.get("lines", []))
+        return result
+
+    def analyze_image_with_vlm(
+        self,
+        image_path: str,
+        prompt: str,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Interpret a workspace screenshot using the local Ollama multimodal model (qwen3.5)."""
+        if self.ollama is None:
+            raise RuntimeError("Ollama client is not configured for vision analysis.")
+        target = _resolve_safe_path(image_path, self.workspace_root)
+        if not target.exists():
+            raise FileNotFoundError(f"Image not found: '{image_path}'.")
+
+        img_b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+        client = (
+            OllamaClient(
+                model=model,
+                base_url=self.ollama.base_url,
+                timeout=self.ollama.timeout,
+                keep_alive=self.ollama.keep_alive,
+            )
+            if model and model != self.ollama.model
+            else self.ollama
+        )
+        started = time.perf_counter()
+        answer = client.chat(prompt, images=[img_b64], think=False)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "model": client.model,
+            "image_path": str(target.relative_to(self.workspace_root)),
+            "analysis": answer.strip(),
+            "duration_ms": elapsed_ms,
+        }
+
+    def compare_screenshots(self, path_a: str, path_b: str) -> dict[str, Any]:
+        """Deterministic visual change check via SHA-256 + byte delta."""
+        file_a = _resolve_safe_path(path_a, self.workspace_root)
+        file_b = _resolve_safe_path(path_b, self.workspace_root)
+        if not file_a.exists() or not file_b.exists():
+            raise FileNotFoundError("Both screenshot paths must exist to compare visual state.")
+        hash_a = compute_file_sha256(file_a)
+        hash_b = compute_file_sha256(file_b)
+        return {
+            "changed": hash_a != hash_b,
+            "sha256_before": hash_a,
+            "sha256_after": hash_b,
+            "size_before": file_a.stat().st_size,
+            "size_after": file_b.stat().st_size,
+        }
+
+    def observe_state(
+        self,
+        *,
+        app_name: str | None = None,
+        include_tree: bool = False,
+        include_screenshot: bool = False,
+        include_ocr: bool = False,
+    ) -> dict[str, Any]:
+        """Build a structured perception snapshot (active app, windows, optional AX/screenshot/OCR)."""
+        snapshot: dict[str, Any] = {
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            snapshot["frontmost"] = self.get_active_window()
+        except NativeError as exc:
+            snapshot["frontmost_error"] = str(exc)
+
+        try:
+            win_data = self.list_windows(on_screen_only=True)
+            snapshot["window_count"] = len(win_data.get("windows", []))
+            snapshot["windows"] = win_data.get("windows", [])[:15]
+            snapshot["titles_visible"] = win_data.get("titles_visible", False)
+        except NativeError as exc:
+            snapshot["windows_error"] = str(exc)
+
+        if include_tree:
+            try:
+                tree = self.inspect_accessibility_tree(app_name=app_name, max_depth=8, max_nodes=120)
+                snapshot["accessibility_elements"] = tree.get("elements", [])
+            except NativeError as exc:
+                snapshot["accessibility_error"] = str(exc)
+                snapshot["accessibility_error_code"] = exc.code
+
+        if include_screenshot:
+            try:
+                shot = self.capture_screen()
+                snapshot["screenshot"] = shot
+                if include_ocr:
+                    snapshot["ocr"] = self.ocr_screenshot(shot["saved_path"], fast=True)
+            except Exception as exc:
+                snapshot["screenshot_error"] = str(exc)
+
+        return snapshot

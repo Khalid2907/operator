@@ -72,15 +72,19 @@ class OllamaClient:
         message: str,
         *,
         system_prompt: str | None = None,
+        images: list[str] | None = None,
         think: bool | None = None,
         format: str | dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> str:
-        """Convenience wrapper for single-turn text prompts."""
+        """Convenience wrapper for single-turn text or multimodal (vision) prompts."""
         messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": message})
+        user_msg: dict[str, Any] = {"role": "user", "content": message}
+        if images:
+            user_msg["images"] = images
+        messages.append(user_msg)
 
         reply = self.chat_messages(
             messages,
