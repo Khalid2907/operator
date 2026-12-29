@@ -69,3 +69,14 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - **`app/agent/memory.py`, `app/agent/orchestrator.py`, `app/main.py`, `app/ui/window.py`:** Wired task-scoped contextual retrieval (`query=goal`) into every `Orchestrator` turn, added `save_structured_memory` tool (26 total tools), added CLI `memory [query]` inspection, and added the **Personal Memory** tab (filter, retrieval tester, confirm, delete, JSON export) in `RivoMainWindow`.
 - **`tests/test_personal_memory.py`:** Added 7 offline unit tests covering CRUD/history, inference confirmation guards, supersede linking, credential/opt-out blocking, restricted isolation, bilingual Arabic/English contextual retrieval, and `Orchestrator` query-scoped injection.
 
+---
+
+## 2026-12-29 — Computer-Use Infrastructure & First Contact Mission
+
+### Modules Implemented
+- **`app/computer/native/rivo_computer.swift` & `app/computer/native.py`:** Zero-dependency native macOS Swift helper (`rivo-computer`, `174 KB`) using built-in `AppKit`, `ApplicationServices` (AXUIElement tree walk, semantic `find`, `AXPress`, `AXSetValue`, secure password field refusal), `CoreGraphics` (`CGEvent` mouse/keyboard/scroll, `CGWindowList`), and `Vision` (bilingual English/Arabic OCR). Also compiled into `/Applications/Rivo.app/Contents/MacOS/rivo-computer` via `scripts/install_macos_app.sh`.
+- **`app/computer/system_info.py` & `app/computer/fs_index.py`:** Passive host hardware/OS/browser/app discovery (`151` apps) and SQLite WAL `FilesystemIndex` with strict exclusions for `.ssh`, `.env`, `*.pem`/`*.key`, `Keychains`, `Cookies`, and financial records.
+- **`app/computer/perception.py`, `app/computer/cdp.py`, `app/computer/controllers.py`:** `PerceptionEngine` (TCC probing, full/window/region `screencapture`, SHA-256 visual diffing, Vision OCR, Qwen 3.5 VLM analysis), semantic-first `DesktopController` / `ApplicationController`, and dual-backend isolated `BrowserController` (Playwright when installed + zero-dependency ephemeral Chrome CDP fallback).
+- **`app/computer/session_state.py`, `app/security/permissions.py`, `app/tools/registry.py`, `app/tools/computer.py`:** Temporary session state separated from `PersonalMemoryStore`, configurable autonomy levels (`assisted`/`balanced`/`autonomous`) with 11 permission categories and optional `data/autonomy_policy.json`, deterministic tool verifiers, and 26 new computer-use tools (`52` total tools).
+- **`docs/computer_use/`:** Delivered all 6 reports (`SYSTEM_RECONNAISSANCE.md`, `DEVICE_RESOURCE_INVENTORY.md`, `COMPUTER_USE_ARCHITECTURE.md`, `PERMISSION_AND_SECURITY_AUDIT.md`, `COMPUTER_USE_IMPLEMENTATION_ROADMAP.md`, `FIRST_CONTACT_EXECUTION_REPORT.md`) including live Apple M5 `qwen3.5` (2B/4B/9B) vision benchmarks and First Contact execution trace.
+

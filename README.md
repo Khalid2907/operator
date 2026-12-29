@@ -35,23 +35,26 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (42 tests)
+# Offline unit test suite (46 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard
 python -m tests.eval_suite
 ```
 
-## Registered Tools (26)
-| Category | Tools | Default Risk Policy |
+## Registered Tools (52)
+| Category | Tools | Default Risk / Autonomy Policy |
 | --- | --- | --- |
-| **Filesystem** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file` | Safe (sandboxed to `workspace/`) |
-| **Filesystem** | `move_file` | Approval required |
-| **Browser** | `fetch_webpage`, `extract_links` | Safe (public HTTP/HTTPS only, SSRF-guarded) |
-| **macOS Desktop & Network** | `get_active_app`, `list_running_apps`, `take_screenshot`, `ping_host`, `get_network_info`, `scan_wifi_networks`, `open_application`, `open_browser_tab`, `open_url`, `send_notification`, `set_clipboard` | Safe (fixed argv, no shell) |
-| **macOS Keyboard Shortcuts** | `press_shortcut` | Approval required |
-| **Memory** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory` | Safe (Local SQLite + contextual retriever) |
-| **RAG** | `index_workspace_documents`, `search_knowledge_base` | Safe (SQLite vector store) |
+| **System & Discovery** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows` | Safe (`screen_observation`) |
+| **Perception (AX / OCR / Vision)** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `inspect_accessibility_tree`, `find_ui_element` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
+| **Desktop Control** | `focus_window`, `open_application`, `open_browser_tab`, `open_url`, `get_active_app`, `list_running_apps`, `take_screenshot`, `send_notification`, `set_clipboard` | Safe (`app_launch` / `screen_observation`, fixed argv, no shell) |
+| **Direct Input Control** | `click_element`, `click_coordinates`, `type_text`, `press_key`, `press_shortcut`, `scroll` | Approval required in `balanced`/`assisted`; auto in `autonomous` (`input_control`) |
+| **Browser Automation (Isolated)** | `browser_navigate`, `browser_search`, `browser_click`, `browser_read_page`, `browser_screenshot`, `fetch_webpage`, `extract_links` | Safe (`browser_interaction`; isolated ephemeral Chrome CDP / Playwright, SSRF-guarded) |
+| **Browser Form Input** | `browser_fill` | Approval required in `balanced`/`assisted` (`input_control`) |
+| **Filesystem & Safe Index** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file`, `copy_file`, `filesystem_index_scan`, `filesystem_search_index` | Safe (`filesystem_read` / `filesystem_write`, sandboxed to `workspace/`, sensitive paths excluded) |
+| **Filesystem Move / Delete** | `move_file`, `delete_file` | Approval required (`filesystem_delete` always asks by default) |
+| **macOS Network** | `ping_host`, `get_network_info`, `scan_wifi_networks` | Safe (fixed argv, no shell) |
+| **Memory & RAG** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory`, `index_workspace_documents`, `search_knowledge_base` | Safe (Local SQLite WAL + contextual retriever) |
 
 ## macOS Permissions (`System Settings → Privacy & Security`)
 After running `./scripts/install_macos_app.sh`, enable **`/Applications/Rivo.app`** in:
@@ -60,4 +63,4 @@ After running `./scripts/install_macos_app.sh`, enable **`/Applications/Rivo.app
 - **Screen & System Audio Recording** — for workspace screenshots.
 - **Location Services** *(optional)* — allows macOS to unmask `<redacted>` Wi-Fi SSIDs.
 
-See [`docs/ENGINEERING_LOG.md`](docs/ENGINEERING_LOG.md) for architecture decisions, test results, and release history, and [`docs/research/`](docs/research/) for the v3.0 computer-use research suite.
+See [`docs/ENGINEERING_LOG.md`](docs/ENGINEERING_LOG.md) for architecture decisions, test results, and release history, [`docs/computer_use/`](docs/computer_use/) for host reconnaissance, security audit, and the First Contact report, and [`docs/research/`](docs/research/) for the v3.0 computer-use research suite.
