@@ -141,7 +141,7 @@ class VoiceSpeaker:
         self._speaking = False
         self._closed = False
         self._worker = threading.Thread(
-            target=self._run_loop, name="operator-tts", daemon=True
+            target=self._run_loop, name="rivo-tts", daemon=True
         )
         self._worker.start()
 

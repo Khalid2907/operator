@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import Speech
 
-// OPERATOR v2.0 — Native macOS Speech Helper
+// Rivo v2.0 — Native macOS Speech Helper
 // Emits newline-delimited JSON events over stdout:
 //   {"type":"ready","locale":"en-US","on_device":true}
 //   {"type":"level","rms":0.34}
@@ -75,7 +75,7 @@ final class SpeechController {
             emit([
                 "type": "error",
                 "code": "mic_denied",
-                "message": "Microphone access denied. Enable OPERATOR in System Settings > Privacy & Security > Microphone."
+                "message": "Microphone access denied. Enable Rivo in System Settings > Privacy & Security > Microphone."
             ])
             exit(1)
         }
@@ -104,7 +104,7 @@ final class SpeechController {
             emit([
                 "type": "error",
                 "code": "mic_denied",
-                "message": "Microphone permission not granted. Enable OPERATOR in System Settings > Privacy & Security > Microphone."
+                "message": "Microphone permission not granted. Enable Rivo in System Settings > Privacy & Security > Microphone."
             ])
             exit(1)
         }
@@ -113,7 +113,7 @@ final class SpeechController {
             emit([
                 "type": "error",
                 "code": "speech_denied",
-                "message": "Speech Recognition permission not granted. Enable OPERATOR in System Settings > Privacy & Security > Speech Recognition."
+                "message": "Speech Recognition permission not granted. Enable Rivo in System Settings > Privacy & Security > Speech Recognition."
             ])
             exit(1)
         }
@@ -355,6 +355,6 @@ if command == "status" {
     )
     controller.run()
 } else {
-    emit(["type": "error", "code": "unknown_command", "message": "Usage: operator-speech [status|listen]"])
+    emit(["type": "error", "code": "unknown_command", "message": "Usage: rivo-speech [status|listen]"])
     exit(2)
 }

@@ -108,7 +108,7 @@ class FloatingVoiceHUD(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("OPERATOR Voice HUD")
+        self.setWindowTitle("Rivo Voice HUD")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -176,7 +176,7 @@ class FloatingVoiceHUD(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setSpacing(1)
-        self.state_label = QLabel("OPERATOR v2 • Ready")
+        self.state_label = QLabel("Rivo v2 • Ready")
         self.state_label.setStyleSheet("font-size: 11px; font-weight: 700; color: #93c5fd;")
         self.transcript_label = QLabel("Click Talk or press Ctrl+Space to speak…")
         self.transcript_label.setStyleSheet("font-size: 13px; color: #f8fafc;")
@@ -230,14 +230,14 @@ class FloatingVoiceHUD(QWidget):
         self.visualizer.set_state(state)
         self._listening = state == "listening"
         titles = {
-            "idle": "OPERATOR v2 • Ready",
+            "idle": "Rivo v2 • Ready",
             "listening": "LISTENING • Speak now (auto-sends on pause)",
             "thinking": "THINKING • Running tools…",
             "speaking": "SPEAKING • Click Talk or Esc to interrupt",
             "approval": "APPROVAL REQUIRED • Say approve/deny or click",
             "error": "VOICE ERROR",
         }
-        self.state_label.setText(titles.get(state, "OPERATOR v2"))
+        self.state_label.setText(titles.get(state, "Rivo v2"))
         color = STATE_COLORS.get(state, "#93c5fd")
         self.state_label.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {color};")
         if subtitle:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 SWIFT_SOURCE = Path(__file__).resolve().parent / "macos_speech.swift"
-DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "data" / "bin" / "operator-speech"
+DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "data" / "bin" / "rivo-speech"
 
 
 @dataclass(frozen=True)
@@ -63,7 +63,7 @@ def ensure_speech_helper(
 
 
 def parse_ndjson_event(line: str) -> VoiceEvent | None:
-    """Parse one NDJSON line emitted by operator-speech."""
+    """Parse one NDJSON line emitted by rivo-speech."""
     stripped = line.strip()
     if not stripped:
         return None
@@ -107,7 +107,10 @@ class MacOSSpeechRecognizer:
     def _get_binary(self) -> Path:
         if self._binary_path is not None:
             return self._binary_path
-        env_bin = os.getenv("OPERATOR_SPEECH_BIN", "").strip()
+        env_bin = (
+            os.getenv("RIVO_SPEECH_BIN", "").strip()
+            or os.getenv("OPERATOR_SPEECH_BIN", "").strip()
+        )
         if env_bin and Path(env_bin).exists():
             return Path(env_bin)
         return ensure_speech_helper()

@@ -247,12 +247,12 @@ class SpeakerSignalBridge(QObject):
     speaking_changed = Signal(bool)
 
 
-class OperatorMainWindow(QMainWindow):
-    """OPERATOR v2.0 PySide6 Voice & Local AI Agent Control Center."""
+class RivoMainWindow(QMainWindow):
+    """Rivo v2.0 PySide6 Voice & Local AI Agent Control Center."""
 
     def __init__(self, *, show_hud: bool = False) -> None:
         super().__init__()
-        self.setWindowTitle("OPERATOR v2.0 — Voice & Local AI Agent Control Center")
+        self.setWindowTitle("Rivo v2.0 — Voice & Local AI Agent Control Center")
         self.resize(1160, 760)
 
         self.approval_bridge = ApprovalBridge()
@@ -357,7 +357,7 @@ class OperatorMainWindow(QMainWindow):
 
         # Header
         header = QHBoxLayout()
-        title = QLabel("OPERATOR v2.0")
+        title = QLabel("Rivo v2.0")
         title.setStyleSheet("font-size: 18px; font-weight: 700; color: #ffffff;")
 
         self.status_label = QLabel(f"Ready • Model: {self._rt['model']}")
@@ -423,7 +423,7 @@ class OperatorMainWindow(QMainWindow):
         self.chat_view = QTextEdit()
         self.chat_view.setReadOnly(True)
         self.chat_view.setPlaceholderText(
-            "Type a task or click Talk (Ctrl+Space) to speak directly to OPERATOR v2…"
+            "Type a task or click Talk (Ctrl+Space) to speak directly to Rivo v2…"
         )
         left_layout.addWidget(self.chat_view)
 
@@ -570,7 +570,7 @@ class OperatorMainWindow(QMainWindow):
         self.workspace_input = QLineEdit(str(self._rt["workspace"]))
 
         # Voice controls
-        self.tts_checkbox = QCheckBox("Speak OPERATOR replies aloud (macOS on-device voice)")
+        self.tts_checkbox = QCheckBox("Speak Rivo replies aloud (macOS on-device voice)")
         self.tts_checkbox.setChecked(self.speaker.enabled)
 
         self.hands_free_checkbox = QCheckBox(
@@ -654,7 +654,7 @@ class OperatorMainWindow(QMainWindow):
             self.status_label.setText(f"Ready • Model: {self._rt['model']}")
 
     def _on_talk_toggled(self) -> None:
-        # Barge-in: clicking Talk while OPERATOR is speaking immediately silences it
+        # Barge-in: clicking Talk while Rivo is speaking immediately silences it
         if self.speaker.is_speaking:
             self.speaker.stop()
 
@@ -842,7 +842,7 @@ class OperatorMainWindow(QMainWindow):
         self.chat_view.append(
             "<div style='background:#141822; border:1px solid #252c3d; "
             "border-radius:8px; padding:10px 14px; margin:6px 0 12px 0;'>"
-            "<div style='font-size:11px; font-weight:700; color:#34d399; margin-bottom:4px;'>OPERATOR</div>"
+            "<div style='font-size:11px; font-weight:700; color:#34d399; margin-bottom:4px;'>RIVO</div>"
             f"{rendered_html}"
             "</div>"
         )
@@ -1048,10 +1048,13 @@ class OperatorMainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+OperatorMainWindow = RivoMainWindow
+
+
 def launch_desktop_ui(*, hud_only: bool = False) -> None:
     app = QApplication(sys.argv)
     app.setStyleSheet(DARK_STYLESHEET)
-    window = OperatorMainWindow(show_hud=True)
+    window = RivoMainWindow(show_hud=True)
     if not hud_only:
         window.show()
     sys.exit(app.exec())
