@@ -161,7 +161,7 @@ class TestOrchestratorAndStore(unittest.TestCase):
             client=client,
             registry=self.registry,
             permissions=self.permissions,
-            system_prompt="You are OPERATOR.",
+            system_prompt="You are Rivo.",
             store=self.store,
         )
         answer = agent.run("List files")
@@ -193,7 +193,7 @@ class TestOrchestratorAndStore(unittest.TestCase):
             client=client,
             registry=self.registry,
             permissions=self.permissions,
-            system_prompt="You are OPERATOR.",
+            system_prompt="You are Rivo.",
             store=self.store,
         )
         agent.run("Read missing.txt")
@@ -214,7 +214,7 @@ class TestOrchestratorAndStore(unittest.TestCase):
             client=client,
             registry=self.registry,
             permissions=self.permissions,
-            system_prompt="You are OPERATOR.",
+            system_prompt="You are Rivo.",
             store=self.store,
             max_steps=2,
         )

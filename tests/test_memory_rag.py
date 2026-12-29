@@ -56,7 +56,7 @@ class TestMemoryAndRAG(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "architecture.md").write_text(
-                "OPERATOR uses SQLite for audit logging and PySide6 for the desktop UI.",
+                "Rivo uses SQLite for audit logging and PySide6 for the desktop UI.",
                 encoding="utf-8",
             )
             (root / "recipes.txt").write_text(
@@ -75,7 +75,7 @@ class TestMemoryAndRAG(unittest.TestCase):
 
             search_res = registry.execute(
                 "search_knowledge_base",
-                {"query": "Which database does OPERATOR use for audit logging?", "top_k": 2},
+                {"query": "Which database does Rivo use for audit logging?", "top_k": 2},
                 perms,
             )
             self.assertTrue(search_res["ok"])

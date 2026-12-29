@@ -9,7 +9,7 @@ from app.tools.registry import ToolRegistry
 def seed_workspace(workspace: Path) -> None:
     workspace.mkdir(parents=True, exist_ok=True)
     samples = {
-        "notes.txt": "OPERATOR workspace test notes.\n",
+        "notes.txt": "Rivo workspace test notes.\n",
         "invoice.pdf": "fake pdf placeholder for testing move_file\n",
         "photo.png": "fake image placeholder\n",
     }

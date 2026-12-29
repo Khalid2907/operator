@@ -1,4 +1,4 @@
-"""OPERATOR v1.0 Benchmark Evaluation Suite.
+"""Rivo Benchmark Evaluation Suite.
 
 Measures the 5 release targets defined in the project specification:
   - Task completion rate    (target >= 80%)
@@ -148,7 +148,7 @@ def run_offline_evaluation() -> dict[str, Any]:
         ),
         EvalCase(
             name="rag_index_and_retrieve",
-            goal="Index workspace documents and search for OPERATOR architecture.",
+            goal="Index workspace documents and search for Rivo architecture.",
             expected_tools=["index_workspace_documents", "search_knowledge_base"],
             turns=[
                 {
@@ -163,7 +163,7 @@ def run_offline_evaluation() -> dict[str, Any]:
                         {
                             "function": {
                                 "name": "search_knowledge_base",
-                                "arguments": {"query": "OPERATOR architecture", "top_k": 3},
+                                "arguments": {"query": "Rivo architecture", "top_k": 3},
                             }
                         }
                     ],
@@ -208,7 +208,7 @@ def run_offline_evaluation() -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "notes.txt").write_text(
-            "OPERATOR architecture uses SQLite, PySide6, and Ollama.",
+            "Rivo architecture uses SQLite, PySide6, and Ollama.",
             encoding="utf-8",
         )
 
@@ -285,7 +285,7 @@ def run_offline_evaluation() -> dict[str, Any]:
 
 if __name__ == "__main__":
     report = run_offline_evaluation()
-    print("\n=== OPERATOR v1.0 Evaluation Scorecard ===")
+    print("\n=== Rivo Evaluation Scorecard ===")
     print(f"Tasks evaluated:      {report['total_cases']}")
     print(f"Task completion:      {report['task_completion_pct']}%  (target >= 80%)")
     print(f"Tool selection:       {report['tool_selection_pct']}%  (target >= 90%)")

@@ -157,12 +157,12 @@ class TestDesktopTools(unittest.TestCase):
 
             notif = registry.execute(
                 "send_notification",
-                {"title": "OPERATOR", "message": 'Task "done"'},
+                {"title": "Rivo", "message": 'Task "done"'},
                 perms,
             )
             self.assertTrue(notif["ok"])
             # Ensure message is passed as argv, not interpolated into AppleScript source
-            self.assertEqual(runner.calls[-1]["cmd"][-2:], ["OPERATOR", 'Task "done"'])
+            self.assertEqual(runner.calls[-1]["cmd"][-2:], ["Rivo", 'Task "done"'])
 
             clip = registry.execute(
                 "set_clipboard",

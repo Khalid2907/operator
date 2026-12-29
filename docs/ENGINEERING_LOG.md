@@ -1,4 +1,4 @@
-# OPERATOR — Engineering Log
+# Rivo (formerly OPERATOR) — Engineering Log
 
 Tracks architecture decisions, modules built, concepts learned, tests run, bugs fixed, and next steps.
 
@@ -50,4 +50,11 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - `app/ui/voice_hud.py`: Skydive-style draggable translucent `FloatingVoiceHUD` pill with animated state orb, 7-bar reactive mic waveform, live streaming transcript, and inline Approve/Deny buttons.
 - `app/ui/markdown_render.py` & `app/ui/window.py`: Full Markdown table/list/code rendering, structured Execution Monitor cards, `Ctrl+Space` & `Esc` voice controls, and Settings & Voice readiness checks.
 - `scripts/install_macos_app.sh`: Compiles `operator-speech` into `/Applications/OPERATOR.app/Contents/MacOS/` with `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription`.
+
+---
+
+## 2026-12-29 — Project Renamed from OPERATOR to Rivo
+
+- Rebranded the local AI desktop agent across prompts, CLI, PySide6 UI (`RivoMainWindow`, Floating Voice HUD), native macOS speech helper (`rivo-speech`), macOS app bundle (`/Applications/Rivo.app`, `com.khalid.rivo`), `.env.example`, tests, and GitHub repository (`Khalid2907/rivo`).
+- Preserved backwards-compatible env var fallbacks (`OPERATOR_WORKSPACE`, `OPERATOR_DB_PATH`, `OPERATOR_SPEECH_BIN`) and `OperatorMainWindow` class alias while keeping `qwen3.5:4b` as the local Ollama LLM model.
 
