@@ -5,7 +5,9 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from app.security.permissions import PermissionChecker, RiskLevel
+from app.security.permissions import PermissionCategory, PermissionChecker, RiskLevel
+
+VerifierFn = Callable[[dict[str, Any], Any], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -15,6 +17,8 @@ class ToolSpec:
     args_model: type[BaseModel]
     handler: Callable[..., Any]
     risk_level: RiskLevel = "approval_required"
+    permission_category: PermissionCategory | None = None
+    verifier: VerifierFn | None = None
 
 
 def _compact_schema(obj: Any) -> Any:
@@ -31,7 +35,7 @@ def _compact_schema(obj: Any) -> Any:
 
 
 class ToolRegistry:
-    """Stores approved tools, exports Ollama schemas, and runs validated calls."""
+    """Stores approved tools, exports Ollama schemas, and runs validated + verified calls."""
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
@@ -43,6 +47,9 @@ class ToolRegistry:
 
     def list_tools(self) -> list[str]:
         return list(self._tools.keys())
+
+    def get_spec(self, name: str) -> ToolSpec | None:
+        return self._tools.get(name)
 
     def to_ollama_tools(self) -> list[dict[str, Any]]:
         """Convert registered tools to compact Ollama /api/chat tool schemas."""
@@ -64,7 +71,7 @@ class ToolRegistry:
         raw_args: dict[str, Any] | None,
         permissions: PermissionChecker,
     ) -> dict[str, Any]:
-        """Validate arguments, enforce permissions, time execution, and return structured outcome."""
+        """Validate arguments, enforce permissions, run tool, verify outcome, and time execution."""
         started = time.perf_counter()
 
         def _elapsed_ms() -> int:
@@ -92,31 +99,44 @@ class ToolRegistry:
             }
 
         clean_args = validated.model_dump()
-        perm = permissions.check(spec.name, spec.risk_level, clean_args)
+        perm = permissions.check(
+            spec.name,
+            spec.risk_level,
+            clean_args,
+            category=spec.permission_category,
+        )
 
         if not perm.allowed:
             return {
                 "ok": False,
                 "error": f"Permission denied for tool '{name}': {perm.reason}",
                 "risk_level": spec.risk_level,
+                "permission_category": spec.permission_category,
                 "decision": perm.decision,
                 "duration_ms": _elapsed_ms(),
             }
 
         try:
             result = spec.handler(**clean_args)
-            return {
+            outcome: dict[str, Any] = {
                 "ok": True,
                 "result": result,
                 "risk_level": spec.risk_level,
+                "permission_category": spec.permission_category,
                 "decision": perm.decision,
                 "duration_ms": _elapsed_ms(),
             }
+            if spec.verifier is not None:
+                ver = spec.verifier(clean_args, result)
+                outcome["verification"] = ver
+                outcome["verified"] = bool(ver.get("verified", True))
+            return outcome
         except Exception as exc:
             return {
                 "ok": False,
                 "error": f"Tool '{name}' failed: {exc}",
                 "risk_level": spec.risk_level,
+                "permission_category": spec.permission_category,
                 "decision": perm.decision,
                 "duration_ms": _elapsed_ms(),
             }

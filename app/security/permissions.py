@@ -1,9 +1,26 @@
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 RiskLevel = Literal["safe", "approval_required", "blocked"]
-ApprovalMode = Literal["standard", "auto", "strict"]
+ApprovalMode = Literal["standard", "auto", "strict", "balanced", "autonomous", "assisted"]
+AutonomyLevel = Literal["assisted", "balanced", "autonomous"]
+CategoryPolicy = Literal["allow", "ask", "deny"]
+PermissionCategory = Literal[
+    "screen_observation",
+    "accessibility",
+    "browser_interaction",
+    "filesystem_read",
+    "filesystem_write",
+    "filesystem_delete",
+    "app_launch",
+    "input_control",
+    "downloads",
+    "shell_execution",
+    "system_config",
+]
 DecisionType = Literal[
     "auto_allowed",
     "session_trusted",
@@ -11,6 +28,60 @@ DecisionType = Literal[
     "user_denied",
     "policy_blocked",
 ]
+
+# Map legacy and new autonomy level names cleanly
+_MODE_TO_LEVEL: dict[ApprovalMode, AutonomyLevel] = {
+    "strict": "assisted",
+    "assisted": "assisted",
+    "standard": "balanced",
+    "balanced": "balanced",
+    "auto": "autonomous",
+    "autonomous": "autonomous",
+}
+
+DEFAULT_CATEGORY_POLICIES: dict[AutonomyLevel, dict[PermissionCategory, CategoryPolicy]] = {
+    "assisted": {
+        "screen_observation": "allow",
+        "accessibility": "allow",
+        "filesystem_read": "allow",
+        "app_launch": "ask",
+        "browser_interaction": "ask",
+        "filesystem_write": "ask",
+        "input_control": "ask",
+        "downloads": "ask",
+        "filesystem_delete": "ask",
+        "shell_execution": "deny",
+        "system_config": "deny",
+    },
+    "balanced": {
+        "screen_observation": "allow",
+        "accessibility": "allow",
+        "filesystem_read": "allow",
+        "filesystem_write": "allow",
+        "app_launch": "allow",
+        "browser_interaction": "allow",
+        "input_control": "ask",
+        "downloads": "ask",
+        "filesystem_delete": "ask",
+        "shell_execution": "deny",
+        "system_config": "deny",
+    },
+    "autonomous": {
+        "screen_observation": "allow",
+        "accessibility": "allow",
+        "filesystem_read": "allow",
+        "filesystem_write": "allow",
+        "app_launch": "allow",
+        "browser_interaction": "allow",
+        "input_control": "allow",
+        "downloads": "allow",
+        # Destructive deletion still asks unless user explicitly overrides in policy config
+        "filesystem_delete": "ask",
+        # Hard security boundaries remain denied even in autonomous mode
+        "shell_execution": "deny",
+        "system_config": "deny",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -21,15 +92,13 @@ class PermissionDecision:
 
 
 class PermissionChecker:
-    """Enforces permission policies before any tool executes.
+    """Enforces configurable autonomy levels and category policies before any tool executes.
 
-    Core rule: The LLM proposes actions; Python decides whether they run.
-
-    Modes:
-    - "standard" (default): Safe tools run automatically; approval-required tools
-      prompt once unless trusted for the session via trust_tool().
-    - "auto": Auto-allows approval-required tools (still blocks "blocked" tools).
-    - "strict": Prompts on every approval-required tool call.
+    Core rules:
+    - The LLM proposes actions; Python enforces permissions outside the model.
+    - Autonomy levels ("assisted" / "balanced" / "autonomous") control routine approvals,
+      NEVER macOS OS privacy/TCC grants (Accessibility, Screen Recording, Microphone).
+    - Fundamental security categories ("shell_execution", "system_config") stay denied by default.
     """
 
     def __init__(
@@ -37,13 +106,47 @@ class PermissionChecker:
         approval_handler: Callable[[str, dict[str, Any]], bool] | None = None,
         *,
         mode: ApprovalMode = "standard",
+        category_overrides: dict[PermissionCategory, CategoryPolicy] | None = None,
+        policy_file: Path | str | None = None,
     ) -> None:
         self._approval_handler = approval_handler
         self.mode: ApprovalMode = mode
         self._trusted_tools: set[str] = set()
+        self._category_overrides: dict[PermissionCategory, CategoryPolicy] = dict(
+            category_overrides or {}
+        )
+        if policy_file is not None:
+            self.load_policy_file(Path(policy_file))
+
+    @property
+    def autonomy_level(self) -> AutonomyLevel:
+        return _MODE_TO_LEVEL[self.mode]
 
     def set_mode(self, mode: ApprovalMode) -> None:
         self.mode = mode
+
+    def set_category_policy(self, category: PermissionCategory, policy: CategoryPolicy) -> None:
+        self._category_overrides[category] = policy
+
+    def effective_policies(self) -> dict[PermissionCategory, CategoryPolicy]:
+        base = dict(DEFAULT_CATEGORY_POLICIES[self.autonomy_level])
+        base.update(self._category_overrides)
+        return base
+
+    def load_policy_file(self, path: Path) -> bool:
+        """Load optional user autonomy config from JSON without editing source code."""
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        level = data.get("autonomy_level")
+        if level in _MODE_TO_LEVEL:
+            self.mode = level
+        overrides = data.get("category_overrides") or {}
+        valid_cats = set(DEFAULT_CATEGORY_POLICIES["balanced"].keys())
+        for k, v in overrides.items():
+            if k in valid_cats and v in {"allow", "ask", "deny"}:
+                self._category_overrides[k] = v  # type: ignore[index]
+        return True
 
     def trust_tool(self, tool_name: str) -> None:
         """Trust an approval-required tool for the remainder of the current session."""
@@ -55,21 +158,34 @@ class PermissionChecker:
     def trusted_tools(self) -> list[str]:
         return sorted(self._trusted_tools)
 
+    def _resolve_effective_risk(
+        self,
+        risk_level: RiskLevel,
+        category: PermissionCategory | None,
+    ) -> tuple[RiskLevel, str]:
+        if risk_level == "blocked":
+            return "blocked", "hard_blocked"
+        if category is None:
+            return risk_level, "tool_default"
+        policy = self.effective_policies().get(category, "ask")
+        if policy == "deny":
+            return "blocked", f"category:{category}=deny"
+        if policy == "allow":
+            return "safe", f"category:{category}=allow"
+        return "approval_required", f"category:{category}=ask"
+
     def check(
         self,
         tool_name: str,
         risk_level: RiskLevel,
         arguments: dict[str, Any],
+        *,
+        category: PermissionCategory | None = None,
     ) -> PermissionDecision:
-        if risk_level == "safe":
-            return PermissionDecision(
-                allowed=True,
-                decision="auto_allowed",
-                reason=f"Tool '{tool_name}' is marked safe.",
-            )
+        effective_risk, source = self._resolve_effective_risk(risk_level, category)
 
-        if risk_level == "blocked":
-            reason = f"Tool '{tool_name}' is blocked by security policy."
+        if effective_risk == "blocked":
+            reason = f"Tool '{tool_name}' is blocked by security policy ({source})."
             print(f"[SECURITY] {reason}")
             return PermissionDecision(
                 allowed=False,
@@ -77,15 +193,22 @@ class PermissionChecker:
                 reason=reason,
             )
 
-        # risk_level == "approval_required"
-        if self.mode == "auto":
+        if effective_risk == "safe":
             return PermissionDecision(
                 allowed=True,
                 decision="auto_allowed",
-                reason=f"Auto-approved '{tool_name}' (approval mode: auto).",
+                reason=f"Allowed '{tool_name}' ({self.autonomy_level}, {source}).",
             )
 
-        if self.mode == "standard" and tool_name in self._trusted_tools:
+        # effective_risk == "approval_required"
+        if self.autonomy_level == "autonomous" and category is None:
+            return PermissionDecision(
+                allowed=True,
+                decision="auto_allowed",
+                reason=f"Auto-approved '{tool_name}' (autonomy: autonomous).",
+            )
+
+        if self.autonomy_level in {"balanced", "autonomous"} and tool_name in self._trusted_tools:
             return PermissionDecision(
                 allowed=True,
                 decision="session_trusted",
@@ -106,7 +229,7 @@ class PermissionChecker:
                 reason="Denied by user.",
             )
 
-        print(f"\n[APPROVAL REQUIRED] Tool: {tool_name}")
+        print(f"\n[APPROVAL REQUIRED] Tool: {tool_name} ({source})")
         print(f"Arguments: {arguments}")
         try:
             answer = input("Allow this action? [y/N/a(lways)]: ").strip().lower()

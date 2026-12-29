@@ -1,0 +1,577 @@
+import shutil
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from app.computer.controllers import ApplicationController, BrowserController, DesktopController
+from app.computer.fs_index import FilesystemIndex
+from app.computer.perception import PerceptionEngine
+from app.computer.system_info import (
+    collect_hardware_and_os,
+    collect_resource_usage,
+    detect_browsers,
+    discover_applications,
+)
+from app.tools.filesystem import _resolve_safe_path
+from app.tools.registry import ToolRegistry, ToolSpec
+
+
+class EmptyComputerArgs(BaseModel):
+    pass
+
+
+class ListApplicationsArgs(BaseModel):
+    category: str = Field(
+        default="",
+        description="Optional filter: browsers, development, design, productivity, communication, ai_assistants, file_management, system_utilities, media.",
+    )
+
+
+class ListWindowsArgs(BaseModel):
+    on_screen_only: bool = Field(default=True, description="Only list currently visible on-screen windows.")
+
+
+class CaptureScreenArgs(BaseModel):
+    filename: str = Field(default="", description="Optional relative PNG path inside workspace.")
+    window_id: int | None = Field(default=None, description="Optional CGWindow ID from list_windows.")
+    region: list[int] | None = Field(
+        default=None,
+        description="Optional [x, y, width, height] capture region in screen points.",
+    )
+
+
+class OcrScreenshotArgs(BaseModel):
+    image_path: str = Field(..., min_length=1, description="Relative PNG path inside workspace.")
+    fast: bool = Field(default=False, description="Use fast Apple Vision recognition instead of accurate.")
+
+
+class AnalyzeScreenArgs(BaseModel):
+    image_path: str = Field(..., min_length=1, description="Relative PNG path inside workspace.")
+    prompt: str = Field(
+        default="Describe what application is open, visible text, and main interactive UI controls.",
+        min_length=1,
+        max_length=1000,
+    )
+    model: str = Field(default="", description="Optional Ollama vision model override (e.g. 'qwen3.5:4b').")
+
+
+class InspectTreeArgs(BaseModel):
+    app_name: str = Field(default="", description="Target app name (defaults to frontmost app).")
+    max_depth: int = Field(default=10, ge=1, le=25)
+    max_nodes: int = Field(default=200, ge=10, le=600)
+    interactive_only: bool = Field(default=True)
+
+
+class FindElementArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200, description="Text label to search for in UI elements.")
+    app_name: str = Field(default="", description="Target app name (defaults to frontmost app).")
+    role: str = Field(default="", description="Optional AX role filter such as 'AXButton' or 'AXTextField'.")
+
+
+class FocusWindowArgs(BaseModel):
+    app_name: str = Field(..., min_length=1, max_length=80, description="Application name to focus or open.")
+
+
+class ClickElementArgs(BaseModel):
+    element_id: str = Field(default="", description="AX element path ID from inspect_accessibility_tree (e.g. 'w0.2.1').")
+    query: str = Field(default="", description="Semantic label query if element_id is not specified.")
+    app_name: str = Field(default="", description="Target app name (defaults to frontmost app).")
+    role: str = Field(default="", description="Optional AX role filter.")
+
+
+class ClickCoordinatesArgs(BaseModel):
+    x: float = Field(..., ge=0, description="Horizontal screen coordinate in logical points.")
+    y: float = Field(..., ge=0, description="Vertical screen coordinate in logical points.")
+    button: str = Field(default="left", description="'left' or 'right'.")
+    clicks: int = Field(default=1, ge=1, le=3)
+
+
+class TypeTextArgs(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000, description="Unicode text to type into the focused field.")
+
+
+class PressKeyArgs(BaseModel):
+    key: str = Field(..., min_length=1, max_length=20, description="Key name (e.g. 'return', 'tab', 'escape', 't', 'up').")
+    modifiers: list[str] = Field(default_factory=list, description="Optional modifiers: command, shift, option, control.")
+
+
+class ScrollArgs(BaseModel):
+    dx: int = Field(default=0, ge=-50, le=50)
+    dy: int = Field(default=-5, ge=-50, le=50, description="Negative scrolls down, positive scrolls up.")
+    x: float | None = Field(default=None, ge=0)
+    y: float | None = Field(default=None, ge=0)
+
+
+class BrowserNavigateArgs(BaseModel):
+    url: str = Field(..., min_length=8, max_length=2048, description="Public http:// or https:// URL.")
+
+
+class BrowserSearchArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=400)
+    engine: str = Field(default="duckduckgo", description="'duckduckgo' or 'wikipedia'.")
+
+
+class BrowserClickArgs(BaseModel):
+    selector: str = Field(default="", description="CSS selector to click.")
+    text: str = Field(default="", description="Visible link/button text to click if selector is omitted.")
+
+
+class BrowserFillArgs(BaseModel):
+    selector: str = Field(..., min_length=1, description="CSS selector of the input field.")
+    value: str = Field(..., max_length=2000)
+    submit: bool = Field(default=False, description="Press Enter after filling.")
+
+
+class BrowserReadPageArgs(BaseModel):
+    max_chars: int = Field(default=6000, ge=200, le=20000)
+
+
+class BrowserScreenshotArgs(BaseModel):
+    filename: str = Field(default="", description="Optional relative PNG path inside workspace.")
+    full_page: bool = Field(default=False)
+
+
+class FilesystemIndexScanArgs(BaseModel):
+    directory: str = Field(default=".", description="Authorized directory path to index (defaults to workspace).")
+    max_files: int = Field(default=1000, ge=1, le=5000)
+
+
+class FilesystemSearchIndexArgs(BaseModel):
+    filename: str = Field(default="")
+    extension: str = Field(default="")
+    directory: str = Field(default="")
+    content_query: str = Field(default="")
+    keywords: str = Field(default="")
+    modified_since: str = Field(default="", description="ISO-8601 UTC date/time cutoff, e.g. '2026-12-01'.")
+    limit: int = Field(default=25, ge=1, le=100)
+
+
+class CopyFileArgs(BaseModel):
+    source: str = Field(..., min_length=1, description="Relative source path inside workspace.")
+    destination: str = Field(..., min_length=1, description="Relative destination path inside workspace.")
+
+
+class DeleteFileArgs(BaseModel):
+    path: str = Field(..., min_length=1, description="Relative path inside workspace to delete (requires approval).")
+
+
+def register_computer_tools(
+    registry: ToolRegistry,
+    *,
+    workspace_root: Path,
+    perception: PerceptionEngine,
+    desktop: DesktopController,
+    browser: BrowserController,
+    fs_index: FilesystemIndex,
+) -> None:
+    """Register Rivo's computer-use perception, interaction, browser, and index tools."""
+    root = workspace_root.resolve()
+    app_ctrl = ApplicationController(perception, desktop)
+
+    def get_system_info() -> dict[str, Any]:
+        apps = discover_applications()
+        return {
+            "hardware_os": collect_hardware_and_os(),
+            "resources": collect_resource_usage(),
+            "browsers": detect_browsers(apps),
+            "installed_app_count": len(apps),
+        }
+
+    def check_computer_permissions() -> dict[str, Any]:
+        return perception.check_permissions(prompt=False)
+
+    def list_applications(category: str = "") -> dict[str, Any]:
+        apps = discover_applications()
+        cat = category.strip().lower()
+        if cat:
+            apps = [a for a in apps if a["category"] == cat]
+        return {
+            "count": len(apps),
+            "applications": [
+                {
+                    "name": a["name"],
+                    "category": a["category"],
+                    "version": a["version"],
+                    "bundle_id": a["bundle_id"],
+                }
+                for a in apps
+            ],
+        }
+
+    def get_active_window() -> dict[str, Any]:
+        return perception.get_active_window()
+
+    def list_windows(on_screen_only: bool = True) -> dict[str, Any]:
+        return perception.list_windows(on_screen_only=on_screen_only)
+
+    def capture_screen(
+        filename: str = "",
+        window_id: int | None = None,
+        region: list[int] | None = None,
+    ) -> dict[str, Any]:
+        reg_tuple: tuple[int, int, int, int] | None = None
+        if region is not None:
+            if len(region) != 4:
+                raise ValueError("region must have exactly 4 integers: [x, y, width, height].")
+            reg_tuple = (int(region[0]), int(region[1]), int(region[2]), int(region[3]))
+        return perception.capture_screen(filename=filename, window_id=window_id, region=reg_tuple)
+
+    def ocr_screenshot(image_path: str, fast: bool = False) -> dict[str, Any]:
+        return perception.ocr_screenshot(image_path, fast=fast)
+
+    def analyze_screen(
+        image_path: str,
+        prompt: str = "Describe what application is open, visible text, and main interactive UI controls.",
+        model: str = "",
+    ) -> dict[str, Any]:
+        return perception.analyze_image_with_vlm(image_path, prompt, model=model or None)
+
+    def inspect_accessibility_tree(
+        app_name: str = "",
+        max_depth: int = 10,
+        max_nodes: int = 200,
+        interactive_only: bool = True,
+    ) -> dict[str, Any]:
+        return perception.inspect_accessibility_tree(
+            app_name=app_name or None,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            interactive_only=interactive_only,
+        )
+
+    def find_ui_element(query: str, app_name: str = "", role: str = "") -> dict[str, Any]:
+        return perception.find_ui_elements(query, app_name=app_name or None, role=role or None)
+
+    def focus_window(app_name: str) -> dict[str, Any]:
+        return app_ctrl.open_and_verify(app_name)
+
+    def click_element(
+        element_id: str = "",
+        query: str = "",
+        app_name: str = "",
+        role: str = "",
+    ) -> dict[str, Any]:
+        return desktop.click_element(
+            element_id=element_id,
+            query=query,
+            app_name=app_name,
+            role=role,
+        )
+
+    def click_coordinates(x: float, y: float, button: str = "left", clicks: int = 1) -> dict[str, Any]:
+        return desktop.click_coordinates(x, y, button=button, clicks=clicks)
+
+    def type_text(text: str) -> dict[str, Any]:
+        return desktop.type_text(text)
+
+    def press_key(key: str, modifiers: list[str] | None = None) -> dict[str, Any]:
+        return desktop.press_key(key, modifiers=modifiers)
+
+    def scroll(dx: int = 0, dy: int = -5, x: float | None = None, y: float | None = None) -> dict[str, Any]:
+        return desktop.scroll(dx=dx, dy=dy, x=x, y=y)
+
+    def browser_navigate(url: str) -> dict[str, Any]:
+        return browser.navigate(url)
+
+    def browser_search(query: str, engine: str = "duckduckgo") -> dict[str, Any]:
+        return browser.search(query, engine=engine)
+
+    def browser_click(selector: str = "", text: str = "") -> dict[str, Any]:
+        return browser.click(selector=selector, text=text)
+
+    def browser_fill(selector: str, value: str, submit: bool = False) -> dict[str, Any]:
+        return browser.fill(selector, value, submit=submit)
+
+    def browser_read_page(max_chars: int = 6000) -> dict[str, Any]:
+        return browser.read_page(max_chars=max_chars)
+
+    def browser_screenshot(filename: str = "", full_page: bool = False) -> dict[str, Any]:
+        return browser.screenshot(filename=filename, full_page=full_page)
+
+    def filesystem_index_scan(directory: str = ".", max_files: int = 1000) -> dict[str, Any]:
+        target = root if directory.strip() in {"", "."} else Path(directory).expanduser()
+        return fs_index.index_directory(target, max_files=max_files)
+
+    def filesystem_search_index(
+        filename: str = "",
+        extension: str = "",
+        directory: str = "",
+        content_query: str = "",
+        keywords: str = "",
+        modified_since: str = "",
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        return fs_index.search(
+            filename=filename,
+            extension=extension,
+            directory=directory,
+            content_query=content_query,
+            keywords=keywords,
+            modified_since=modified_since,
+            limit=limit,
+        )
+
+    def copy_file(source: str, destination: str) -> dict[str, Any]:
+        src = _resolve_safe_path(source, root)
+        dst = _resolve_safe_path(destination, root)
+        if not src.exists() or not src.is_file():
+            raise FileNotFoundError(f"Source file not found: '{source}'.")
+        if dst.exists():
+            raise FileExistsError(f"Destination already exists: '{destination}'.")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(src), str(dst))
+        return {
+            "source": str(src.relative_to(root)),
+            "destination": str(dst.relative_to(root)),
+            "size_bytes": dst.stat().st_size,
+        }
+
+    def delete_file(path: str) -> dict[str, Any]:
+        target = _resolve_safe_path(path, root)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: '{path}'.")
+        if target.is_dir():
+            raise IsADirectoryError(f"Refusing to recursively delete directory '{path}'.")
+        target.unlink()
+        return {"deleted": str(target.relative_to(root))}
+
+    # Deterministic verification callbacks
+    def _verify_file_exists(args: dict[str, Any], result: Any) -> dict[str, Any]:
+        saved = result.get("saved_path") if isinstance(result, dict) else None
+        if not saved:
+            return {"verified": False, "evidence": "No saved_path returned."}
+        exists = (root / saved).exists()
+        return {"verified": exists, "evidence": f"{saved} exists={exists}"}
+
+    def _verify_copy(args: dict[str, Any], result: Any) -> dict[str, Any]:
+        dst = root / result["destination"]
+        return {"verified": dst.exists(), "evidence": f"{result['destination']} exists={dst.exists()}"}
+
+    def _verify_delete(args: dict[str, Any], result: Any) -> dict[str, Any]:
+        gone = not (root / result["deleted"]).exists()
+        return {"verified": gone, "evidence": f"{result['deleted']} removed={gone}"}
+
+    def _verify_focus(args: dict[str, Any], result: Any) -> dict[str, Any]:
+        return {
+            "verified": bool(result.get("verified")),
+            "evidence": f"frontmost_after={result.get('frontmost_after', '')}",
+        }
+
+    specs = [
+        ToolSpec(
+            name="get_system_info",
+            description="Inspect Mac hardware, macOS version, CPU/RAM/disk usage, and installed browsers.",
+            args_model=EmptyComputerArgs,
+            handler=get_system_info,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="check_computer_permissions",
+            description="Check current macOS Accessibility, Screen Recording, Automation, and Playwright status.",
+            args_model=EmptyComputerArgs,
+            handler=check_computer_permissions,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="list_applications",
+            description="List installed macOS applications (optionally filtered by category) without launching them.",
+            args_model=ListApplicationsArgs,
+            handler=list_applications,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="get_active_window",
+            description="Get the frontmost macOS application, PID, and focused window title/frame (when Accessibility is enabled).",
+            args_model=EmptyComputerArgs,
+            handler=get_active_window,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="list_windows",
+            description="List open desktop windows with owning apps and geometry.",
+            args_model=ListWindowsArgs,
+            handler=list_windows,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="capture_screen",
+            description="Capture a timestamped PNG screenshot (full screen, window ID, or region) into workspace.",
+            args_model=CaptureScreenArgs,
+            handler=capture_screen,
+            risk_level="safe",
+            permission_category="screen_observation",
+            verifier=_verify_file_exists,
+        ),
+        ToolSpec(
+            name="ocr_screenshot",
+            description="Run native Apple Vision OCR on a workspace screenshot to extract text and bounding boxes.",
+            args_model=OcrScreenshotArgs,
+            handler=ocr_screenshot,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="analyze_screen",
+            description="Analyze a workspace screenshot with the local Ollama Qwen vision model.",
+            args_model=AnalyzeScreenArgs,
+            handler=analyze_screen,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="inspect_accessibility_tree",
+            description="Extract interactive macOS Accessibility UI elements (roles, labels, frames, actions) for an app.",
+            args_model=InspectTreeArgs,
+            handler=inspect_accessibility_tree,
+            risk_level="safe",
+            permission_category="accessibility",
+        ),
+        ToolSpec(
+            name="find_ui_element",
+            description="Search an application's macOS Accessibility tree for UI elements matching a label or role.",
+            args_model=FindElementArgs,
+            handler=find_ui_element,
+            risk_level="safe",
+            permission_category="accessibility",
+        ),
+        ToolSpec(
+            name="focus_window",
+            description="Focus (or launch) a macOS application window and verify it became frontmost.",
+            args_model=FocusWindowArgs,
+            handler=focus_window,
+            risk_level="safe",
+            permission_category="app_launch",
+            verifier=_verify_focus,
+        ),
+        ToolSpec(
+            name="click_element",
+            description="Semantically click a macOS UI element via Accessibility (AXPress) by element_id or query.",
+            args_model=ClickElementArgs,
+            handler=click_element,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="click_coordinates",
+            description="Click screen coordinates (x, y) via CoreGraphics when semantic Accessibility interaction is unavailable.",
+            args_model=ClickCoordinatesArgs,
+            handler=click_coordinates,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="type_text",
+            description="Type Unicode text (English or Arabic) into the currently focused macOS UI input.",
+            args_model=TypeTextArgs,
+            handler=type_text,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="press_key",
+            description="Press a keyboard key (with optional command/shift/option/control modifiers) via CoreGraphics.",
+            args_model=PressKeyArgs,
+            handler=press_key,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="scroll",
+            description="Scroll vertically or horizontally at the cursor or target coordinates.",
+            args_model=ScrollArgs,
+            handler=scroll,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="browser_navigate",
+            description="Navigate an isolated Playwright Chrome tab to a public http/https URL (never touches personal cookies).",
+            args_model=BrowserNavigateArgs,
+            handler=browser_navigate,
+            risk_level="safe",
+            permission_category="browser_interaction",
+        ),
+        ToolSpec(
+            name="browser_search",
+            description="Search the web in an isolated Playwright browser (DuckDuckGo or Wikipedia) and return page text + links.",
+            args_model=BrowserSearchArgs,
+            handler=browser_search,
+            risk_level="safe",
+            permission_category="browser_interaction",
+        ),
+        ToolSpec(
+            name="browser_click",
+            description="Click a link or button in the active Playwright browser page by CSS selector or visible text.",
+            args_model=BrowserClickArgs,
+            handler=browser_click,
+            risk_level="safe",
+            permission_category="browser_interaction",
+        ),
+        ToolSpec(
+            name="browser_fill",
+            description="Fill an input field in the active Playwright browser page (and optionally press Enter).",
+            args_model=BrowserFillArgs,
+            handler=browser_fill,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="browser_read_page",
+            description="Extract headings, clean text, and links from the active Playwright browser page.",
+            args_model=BrowserReadPageArgs,
+            handler=browser_read_page,
+            risk_level="safe",
+            permission_category="browser_interaction",
+        ),
+        ToolSpec(
+            name="browser_screenshot",
+            description="Capture a PNG screenshot of the active Playwright browser page inside workspace.",
+            args_model=BrowserScreenshotArgs,
+            handler=browser_screenshot,
+            risk_level="safe",
+            permission_category="browser_interaction",
+            verifier=_verify_file_exists,
+        ),
+        ToolSpec(
+            name="filesystem_index_scan",
+            description="Index file metadata and safe text previews inside an authorized directory (excludes credentials/keys/cookies).",
+            args_model=FilesystemIndexScanArgs,
+            handler=filesystem_index_scan,
+            risk_level="safe",
+            permission_category="filesystem_read",
+        ),
+        ToolSpec(
+            name="filesystem_search_index",
+            description="Search indexed files by filename, extension, directory, content, keywords, or modification date.",
+            args_model=FilesystemSearchIndexArgs,
+            handler=filesystem_search_index,
+            risk_level="safe",
+            permission_category="filesystem_read",
+        ),
+        ToolSpec(
+            name="copy_file",
+            description="Copy a file within the authorized workspace.",
+            args_model=CopyFileArgs,
+            handler=copy_file,
+            risk_level="safe",
+            permission_category="filesystem_write",
+            verifier=_verify_copy,
+        ),
+        ToolSpec(
+            name="delete_file",
+            description="Delete a single file within the workspace (always requires explicit authorization).",
+            args_model=DeleteFileArgs,
+            handler=delete_file,
+            risk_level="approval_required",
+            permission_category="filesystem_delete",
+            verifier=_verify_delete,
+        ),
+    ]
+    for spec in specs:
+        registry.register(spec)
