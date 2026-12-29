@@ -12,7 +12,7 @@ def _utc_now_iso() -> str:
 class TaskStore:
     """SQLite persistence for task runs and security audit events."""
 
-    def __init__(self, db_path: Path | str = "data/operator.db") -> None:
+    def __init__(self, db_path: Path | str = "data/rivo.db") -> None:
         self.db_path = Path(db_path)
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)

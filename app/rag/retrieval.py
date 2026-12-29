@@ -46,7 +46,7 @@ class KnowledgeBase:
 
     def __init__(
         self,
-        db_path: Path | str = "data/operator.db",
+        db_path: Path | str = "data/rivo.db",
         *,
         embedder: Embedder | None = None,
         chunk_size: int = 600,

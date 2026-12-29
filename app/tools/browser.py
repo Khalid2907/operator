@@ -11,7 +11,7 @@ from app.tools.registry import ToolRegistry, ToolSpec
 
 MAX_PAGE_CHARS = 12_000
 REQUEST_TIMEOUT_SECONDS = 15
-USER_AGENT = "OPERATOR/1.0 (Local AI Agent; +https://github.com/Khalid2907/operator)"
+USER_AGENT = "Rivo/2.0 (Local AI Agent; +https://github.com/Khalid2907/rivo)"
 IGNORED_TAGS = {"script", "style", "noscript", "svg", "head"}
 
 

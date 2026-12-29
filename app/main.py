@@ -30,15 +30,19 @@ def build_runtime(
     permissions: PermissionChecker | None = None,
     on_event: EventCallback | None = None,
 ) -> dict[str, Any]:
-    """Assemble the complete OPERATOR v1.0 runtime (used by both CLI and Desktop UI)."""
+    """Assemble the complete Rivo v2.0 runtime (used by both CLI and Desktop UI)."""
     load_dotenv()
 
     resolved_model = model or os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
     resolved_url = base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     resolved_timeout = timeout or int(os.getenv("OLLAMA_TIMEOUT", "120"))
     embed_model = os.getenv("OLLAMA_EMBED_MODEL") or None
-    resolved_workspace = workspace or Path(os.getenv("OPERATOR_WORKSPACE", "workspace"))
-    resolved_db = db_path or Path(os.getenv("OPERATOR_DB_PATH", "data/operator.db"))
+    resolved_workspace = workspace or Path(
+        os.getenv("RIVO_WORKSPACE") or os.getenv("OPERATOR_WORKSPACE", "workspace")
+    )
+    resolved_db = db_path or Path(
+        os.getenv("RIVO_DB_PATH") or os.getenv("OPERATOR_DB_PATH", "data/rivo.db")
+    )
 
     client = OllamaClient(
         model=resolved_model,
@@ -113,7 +117,7 @@ def run_cli() -> None:
     agent: Orchestrator = rt["agent"]
 
     print(
-        f"OPERATOR v2.0 ready (model: {rt['model']}, workspace: {rt['workspace'].resolve()}).\n"
+        f"Rivo v2.0 ready (model: {rt['model']}, workspace: {rt['workspace'].resolve()}).\n"
         f"Audit DB: {rt['db_path'].resolve()}\n"
         f"Registered tools ({len(registry.list_tools())}): {', '.join(registry.list_tools())}\n"
         "Type 'voice' to speak a command, 'history' for past tasks, 'index' to index docs, or 'exit' to quit.\n"
@@ -124,13 +128,13 @@ def run_cli() -> None:
             try:
                 goal = input("You: ").strip()
             except (EOFError, KeyboardInterrupt):
-                print("\nOPERATOR: Bye.")
+                print("\nRivo: Bye.")
                 break
 
             if not goal:
                 continue
             if goal.lower() in {"exit", "quit"}:
-                print("OPERATOR: Bye.")
+                print("Rivo: Bye.")
                 break
             if goal.lower() == "history":
                 print_history(store)
@@ -165,7 +169,7 @@ def run_cli() -> None:
                 print(f"You (voice): {transcript}")
                 try:
                     answer = agent.run(transcript)
-                    print(f"\nOPERATOR:\n{answer}\n")
+                    print(f"\nRivo:\n{answer}\n")
                     speaker.speak(answer)
                 except Exception as exc:
                     print(f"\n[Error] {exc}\n")
@@ -175,7 +179,7 @@ def run_cli() -> None:
 
             try:
                 answer = agent.run(goal)
-                print(f"\nOPERATOR:\n{answer}\n")
+                print(f"\nRivo:\n{answer}\n")
             except Exception as exc:
                 print(f"\n[Error] {exc}\n")
     finally:
@@ -185,7 +189,7 @@ def run_cli() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OPERATOR v2.0 — Voice & Local AI Desktop Agent")
+    parser = argparse.ArgumentParser(description="Rivo v2.0 — Voice & Local AI Desktop Agent")
     parser.add_argument(
         "--ui",
         action="store_true",
