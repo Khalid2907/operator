@@ -58,3 +58,14 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - Rebranded the local AI desktop agent across prompts, CLI, PySide6 UI (`RivoMainWindow`, Floating Voice HUD), native macOS speech helper (`rivo-speech`), macOS app bundle (`/Applications/Rivo.app`, `com.khalid.rivo`), `.env.example`, tests, and GitHub repository (`Khalid2907/rivo`).
 - Preserved backwards-compatible env var fallbacks (`OPERATOR_WORKSPACE`, `OPERATOR_DB_PATH`, `OPERATOR_SPEECH_BIN`) and `OperatorMainWindow` class alias while keeping `qwen3.5:4b` as the local Ollama LLM model.
 
+---
+
+## 2026-12-29 — Structured Personal Memory & Contextual Retrieval Engine
+
+### Architecture Implemented
+- **`app/memory/models.py`:** Pydantic schemas (`MemoryRecord`, `MemoryRelation`, `RetrievalHit`) across 12 standard categories + isolated `restricted_sensitive`, 7 classifications (`FACT`, `PREFERENCE`, `GOAL`, `PROJECT`, `HISTORICAL`, `INFERENCE`, `UNKNOWN`), 3 scopes (`personal`, `project`, `interaction`), confidence scores, confirmation timestamps, and review dates.
+- **`app/memory/store.py`:** `PersonalMemoryStore` backed by SQLite WAL (`personal_memories`, `memory_history`, `memory_optouts`) plus local-only categorized JSON mirror (`data/personal_memory/{profile,knowledge,projects,interactions,retrieval,feedback}/` + `memory_manifest.json`). Enforces credential blocking, topic opt-outs, non-destructive edit/delete history, supersede linking, and prevents silent `INFERENCE → FACT` promotion.
+- **`app/memory/retriever.py` & `app/rag/embeddings.py`:** Upgraded `LocalHashEmbedder` with Arabic/English Unicode normalization and n-gram hashing; built `MemoryRetriever` with domain routing, proportional dynamic project matching, 1-hop relation graph expansion, dynamic relative cutoff, and `[HISTORICAL]` / `[UNKNOWN]` / `[NEEDS_CONFIRMATION]` prompt tagging.
+- **`app/agent/memory.py`, `app/agent/orchestrator.py`, `app/main.py`, `app/ui/window.py`:** Wired task-scoped contextual retrieval (`query=goal`) into every `Orchestrator` turn, added `save_structured_memory` tool (26 total tools), added CLI `memory [query]` inspection, and added the **Personal Memory** tab (filter, retrieval tester, confirm, delete, JSON export) in `RivoMainWindow`.
+- **`tests/test_personal_memory.py`:** Added 7 offline unit tests covering CRUD/history, inference confirmation guards, supersede linking, credential/opt-out blocking, restricted isolation, bilingual Arabic/English contextual retrieval, and `Orchestrator` query-scoped injection.
+

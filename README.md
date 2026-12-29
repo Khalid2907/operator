@@ -8,6 +8,7 @@ A locally running **voice-controlled AI desktop agent** built with Python, Ollam
 - **Sentence-Queued Local TTS (`app/voice/tts.py`):** Markdown-aware speech cleaner (condenses tables and code blocks naturally) + queued macOS `say` engine with instant interruption.
 - **Spoken Approval Commands (`app/voice/commands.py`):** Approve or deny sensitive actions via voice (`"approve"` / `"deny"` / `"موافق"` / `"لا"`) or click directly on the floating HUD.
 - **Formatted Markdown UI (`app/ui/markdown_render.py`):** Renders real HTML tables, lists, code blocks, and structured Execution Monitor cards.
+- **Structured Personal Memory & Contextual Retrieval (`app/memory/`):** Local-only, categorized memory store (SQLite WAL + JSON mirror under gitignored `data/personal_memory/`) with English/Arabic hybrid semantic + lexical + domain-routed retrieval, 1-hop relation expansion, non-destructive edit history, credential/opt-out blocking, and a **Personal Memory** UI inspector tab.
 
 ## Quick Start
 ```bash
@@ -34,14 +35,14 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (35 tests)
+# Offline unit test suite (42 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard
 python -m tests.eval_suite
 ```
 
-## Registered Tools (25)
+## Registered Tools (26)
 | Category | Tools | Default Risk Policy |
 | --- | --- | --- |
 | **Filesystem** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file` | Safe (sandboxed to `workspace/`) |
@@ -49,7 +50,7 @@ python -m tests.eval_suite
 | **Browser** | `fetch_webpage`, `extract_links` | Safe (public HTTP/HTTPS only, SSRF-guarded) |
 | **macOS Desktop & Network** | `get_active_app`, `list_running_apps`, `take_screenshot`, `ping_host`, `get_network_info`, `scan_wifi_networks`, `open_application`, `open_browser_tab`, `open_url`, `send_notification`, `set_clipboard` | Safe (fixed argv, no shell) |
 | **macOS Keyboard Shortcuts** | `press_shortcut` | Approval required |
-| **Memory** | `save_memory`, `recall_memory`, `list_memories` | Safe (SQLite) |
+| **Memory** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory` | Safe (Local SQLite + contextual retriever) |
 | **RAG** | `index_workspace_documents`, `search_knowledge_base` | Safe (SQLite vector store) |
 
 ## macOS Permissions (`System Settings → Privacy & Security`)
