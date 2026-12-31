@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -1885,6 +1885,19 @@ class RivoMainWindow(QMainWindow):
 OperatorMainWindow = RivoMainWindow
 
 
+class _AppQuitFilter(QObject):
+    """Distinguish macOS Cmd+Q / AppleEvent Quit from clicking the window red X button."""
+
+    def __init__(self, window: "RivoMainWindow") -> None:
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Quit:
+            self._window._force_quit = True
+        return False
+
+
 def launch_desktop_ui(*, hud_only: bool = False, background: bool = False) -> None:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -1893,6 +1906,8 @@ def launch_desktop_ui(*, hud_only: bool = False, background: bool = False) -> No
         show_hud=(not background),
         start_in_background=background,
     )
+    quit_filter = _AppQuitFilter(window)
+    app.installEventFilter(quit_filter)
     if not hud_only and not background:
         window.show()
     sys.exit(app.exec())
