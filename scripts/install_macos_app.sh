@@ -106,7 +106,7 @@ if [[ -n "${SIGN_ID}" ]]; then
     for bin in "${SPEECH_BIN}" "${COMPUTER_BIN}"; do
         if [[ -f "${bin}" ]]; then
             codesign --force --sign "${SIGN_ID}" --keychain "${KEYCHAIN}" \
-                --options runtime --timestamp=none "${bin}"
+                --entitlements "${ENTITLEMENTS}" --options runtime --timestamp=none "${bin}"
         fi
     done
     codesign --force --sign "${SIGN_ID}" --keychain "${KEYCHAIN}" \

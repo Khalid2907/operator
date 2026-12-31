@@ -1385,6 +1385,7 @@ class RivoMainWindow(QMainWindow):
             sr = bool(st.get("screen_recording"))
         except Exception:
             ax, sr = False, False
+        self._screen_perms_ready = ax and sr
         if ax and sr:
             self.perms_btn.setText("Screen: Ready")
             self.perms_btn.setStyleSheet(
@@ -1421,27 +1422,59 @@ class RivoMainWindow(QMainWindow):
             )
             return
 
-        if not ax:
-            subprocess.Popen(
-                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        elif not sr:
-            subprocess.Popen(
-                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-        QMessageBox.information(
-            self,
-            "Enable Screen Control in macOS Settings",
-            "macOS Privacy & Security settings were opened.\n\n"
-            f"• Accessibility: {'Granted' if ax else 'NOT GRANTED — enable Rivo.app'}\n"
-            f"• Screen Recording: {'Granted' if sr else 'NOT GRANTED — enable Rivo.app'}\n\n"
-            "Toggle Rivo ON in both panes, then restart Rivo.app so macOS applies the permissions.",
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Information)
+        msg.setWindowTitle("Enable Screen Control in macOS Settings")
+        msg.setText(
+            f"• Accessibility: {'Granted' if ax else 'NOT GRANTED'}\n"
+            f"• Screen Recording: {'Granted' if sr else 'NOT GRANTED'}"
         )
+        msg.setInformativeText(
+            "If Rivo is ALREADY checked ON in System Settings but still shows missing, "
+            "macOS cached an older build's signature (-67050). Click 'Reset Stale Cache & Open Settings' "
+            "to clear only the stale entries (Microphone & Speech stay intact), then add/enable Rivo once — "
+            "future updates will keep your grants automatically."
+        )
+        reset_btn = msg.addButton(
+            "Reset Stale Cache && Open Settings",
+            QMessageBox.ButtonRole.ActionRole,
+        )
+        open_btn = msg.addButton("Open Settings", QMessageBox.ButtonRole.AcceptRole)
+        msg.addButton(QMessageBox.StandardButton.Cancel)
+        msg.exec()
+
+        clicked = msg.clickedButton()
+        if clicked is reset_btn:
+            if not ax:
+                subprocess.run(
+                    ["tccutil", "reset", "Accessibility", "com.khalid.rivo"],
+                    capture_output=True,
+                    check=False,
+                    timeout=5,
+                )
+            if not sr:
+                subprocess.run(
+                    ["tccutil", "reset", "ScreenCapture", "com.khalid.rivo"],
+                    capture_output=True,
+                    check=False,
+                    timeout=5,
+                )
+            # Re-trigger native registration prompts against the freshly cleared TCC slots
+            perception.check_permissions(prompt=True)
+
+        if clicked in (reset_btn, open_btn):
+            if not ax:
+                subprocess.Popen(
+                    ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            if not sr:
+                subprocess.Popen(
+                    ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
     def _on_handoff_state_changed(self, state_str: str, reason: str) -> None:
         state: HandoffState = state_str  # type: ignore[assignment]
@@ -2255,6 +2288,16 @@ class RivoMainWindow(QMainWindow):
         for mem in memories:
             lines.append(f"  - [{mem['category']}] {mem['key']}: {mem['value']}")
         self.settings_info.setPlainText("\n".join(lines))
+
+    def changeEvent(self, event: Any) -> None:
+        super().changeEvent(event)
+        if (
+            event is not None
+            and event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+            and not getattr(self, "_screen_perms_ready", False)
+        ):
+            self._refresh_screen_permission_badge()
 
     def closeEvent(self, event: Any) -> None:
         # Minimize to macOS menu bar & keep 'Hey Rivo' listening in background unless explicitly quitting

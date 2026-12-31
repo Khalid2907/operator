@@ -14,13 +14,16 @@ CERT_CN="Rivo Local Signing"
 mkdir -p "${VAULT_DIR}"
 chmod 700 "${VAULT_DIR}"
 
-# Reuse existing identity if already present in the dedicated keychain
+# Reuse existing identity if already present in the dedicated keychain.
+# Note: use `find-certificate -Z` (NOT `find-identity -v`) because self-signed local
+# certs are not rooted in an Apple CA, so `-v` reports 0 valid identities and would
+# otherwise generate a fresh duplicate certificate on every rebuild.
 find_identity() {
     if [[ ! -f "${KEYCHAIN}" ]]; then
         return 0
     fi
-    security find-identity -v -p codesigning "${KEYCHAIN}" 2>/dev/null \
-        | awk -v cn="${CERT_CN}" 'index($0, cn) { print $2; exit }'
+    security find-certificate -c "${CERT_CN}" -Z "${KEYCHAIN}" 2>/dev/null \
+        | awk '/SHA-1/{ print $3; exit }'
 }
 
 if [[ -f "${KEYCHAIN}" && -f "${PASS_FILE}" ]]; then

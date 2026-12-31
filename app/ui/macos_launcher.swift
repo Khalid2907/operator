@@ -30,6 +30,21 @@ env["RIVO_COMPUTER_BIN"] = computerBin
 env["PYTHONUNBUFFERED"] = "1"
 proc.environment = env
 
+// Forward termination signals to the child Python UI so killing/restarting Rivo.app
+// never leaves an orphaned Python window behind (which would break TCC attribution).
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+sigTermSource.setEventHandler {
+    if proc.isRunning { proc.terminate() }
+}
+sigTermSource.resume()
+let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+sigIntSource.setEventHandler {
+    if proc.isRunning { proc.terminate() }
+}
+sigIntSource.resume()
+
 do {
     try proc.run()
     proc.waitUntilExit()
