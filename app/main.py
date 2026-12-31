@@ -13,6 +13,7 @@ from app.agent.orchestrator import EventCallback, Orchestrator
 from app.agent.planner import Planner
 from app.computer.controllers import BrowserController, DesktopController
 from app.computer.fs_index import FilesystemIndex
+from app.computer.handoff import HandoffController
 from app.computer.native import NativeBridge
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
@@ -85,6 +86,11 @@ def build_runtime(
     browser_ctrl = BrowserController(resolved_workspace, headless=True)
     fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=[resolved_workspace])
     session_state = ComputerSessionState()
+    handoff = HandoffController()
+
+    def _forward_overlay(ev: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(ev)
 
     registry = ToolRegistry()
     register_filesystem_tools(registry, resolved_workspace)
@@ -97,6 +103,8 @@ def build_runtime(
         desktop=desktop_ctrl,
         browser=browser_ctrl,
         fs_index=fs_index,
+        handoff=handoff,
+        on_overlay=_forward_overlay,
     )
     register_memory_tools(registry, memory)
     register_rag_tools(registry, kb, resolved_workspace)
@@ -127,6 +135,8 @@ def build_runtime(
         store=store,
         memory=memory,
         session_state=session_state,
+        handoff=handoff,
+        perception=perception,
         tool_router=tool_router,
         conversation=conversation,
         on_event=on_event,
@@ -149,6 +159,7 @@ def build_runtime(
         "browser": browser_ctrl,
         "fs_index": fs_index,
         "session_state": session_state,
+        "handoff": handoff,
         "tool_router": tool_router,
         "conversation": conversation,
         "registry": registry,

@@ -1,4 +1,5 @@
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -6,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.computer.controllers import ApplicationController, BrowserController, DesktopController
 from app.computer.fs_index import FilesystemIndex
+from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
 from app.computer.system_info import (
     collect_hardware_and_os,
@@ -95,6 +97,22 @@ class ClickCoordinatesArgs(BaseModel):
     clicks: int = Field(default=1, ge=1, le=3)
 
 
+class ClickOnScreenArgs(BaseModel):
+    target: str = Field(..., min_length=1, max_length=200, description="Visible button, link, or label text on screen to locate and click.")
+    app_name: str = Field(default="", max_length=80, description="Optional macOS app name to focus/search.")
+    role: str = Field(default="", max_length=60, description="Optional AX role filter such as 'AXButton'.")
+    double_click: bool = Field(default=False, description="Double-click instead of single-click.")
+
+
+class AnnotateScreenArgs(BaseModel):
+    label: str = Field(..., min_length=1, max_length=120, description="Short guidance caption displayed above the highlight.")
+    x: float = Field(..., ge=0, description="Horizontal coordinate in logical screen points.")
+    y: float = Field(..., ge=0, description="Vertical coordinate in logical screen points.")
+    width: float = Field(default=0, ge=0, description="Optional box width in points (0 draws a pulsing target ring).")
+    height: float = Field(default=0, ge=0, description="Optional box height in points.")
+    duration_ms: int = Field(default=4000, ge=800, le=15000, description="How long to display the on-screen annotation.")
+
+
 class TypeTextArgs(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000, description="Unicode text to type into the focused field.")
 
@@ -172,10 +190,36 @@ def register_computer_tools(
     desktop: DesktopController,
     browser: BrowserController,
     fs_index: FilesystemIndex,
+    handoff: HandoffController | None = None,
+    on_overlay: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
-    """Register Rivo's computer-use perception, interaction, browser, and index tools."""
+    """Register Rivo's computer-use perception, SkyDive handoff/overlay, browser, and index tools."""
     root = workspace_root.resolve()
     app_ctrl = ApplicationController(perception, desktop)
+
+    def _emit_overlay(
+        *,
+        x: float,
+        y: float,
+        label: str,
+        width: float = 0.0,
+        height: float = 0.0,
+        color: str = "#38bdf8",
+        duration_ms: int = 3200,
+    ) -> None:
+        if on_overlay is not None:
+            on_overlay(
+                {
+                    "type": "overlay_highlight",
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                    "label": label,
+                    "color": color,
+                    "duration_ms": duration_ms,
+                }
+            )
 
     def get_system_info() -> dict[str, Any]:
         apps = discover_applications()
@@ -283,7 +327,100 @@ def register_computer_tools(
         )
 
     def click_coordinates(x: float, y: float, button: str = "left", clicks: int = 1) -> dict[str, Any]:
+        _emit_overlay(x=x, y=y, label=f"Clicking ({int(x)}, {int(y)})", color="#a78bfa", duration_ms=2200)
+        if handoff is not None:
+            handoff.mark_agent_cursor_move(x, y)
         return desktop.click_coordinates(x, y, button=button, clicks=clicks)
+
+    def click_on_screen(
+        target: str,
+        app_name: str = "",
+        role: str = "",
+        double_click: bool = False,
+    ) -> dict[str, Any]:
+        """SkyDive-style one-call ground -> highlight -> click -> verify on macOS UI."""
+        if app_name.strip():
+            desktop.focus_window(app_name.strip(), launch_if_closed=True)
+
+        grounded = perception.ground_target(
+            target,
+            app_name=app_name or None,
+            role=role or None,
+        )
+        if not grounded.get("found"):
+            raise LookupError(
+                f"Could not locate '{target}' on screen ({grounded.get('ax_note', 'not found')})."
+            )
+
+        center = grounded.get("center_points") or {}
+        cx = float(center.get("x", 0))
+        cy = float(center.get("y", 0))
+        frame = grounded.get("frame_points") or {}
+        if frame.get("width") and frame.get("height"):
+            _emit_overlay(
+                x=float(frame["x"]),
+                y=float(frame["y"]),
+                width=float(frame["width"]),
+                height=float(frame["height"]),
+                label=f"Clicking '{target}'",
+                color="#a78bfa",
+                duration_ms=2600,
+            )
+        else:
+            _emit_overlay(x=cx, y=cy, label=f"Clicking '{target}'", color="#a78bfa", duration_ms=2600)
+
+        if handoff is not None:
+            handoff.mark_agent_cursor_move(cx, cy)
+
+        if grounded.get("method") == "accessibility" and grounded.get("element_id") and not double_click:
+            act = desktop.click_element(
+                element_id=str(grounded["element_id"]),
+                app_name=app_name,
+            )
+            return {
+                "target": target,
+                "method": "accessibility",
+                "center_points": {"x": cx, "y": cy},
+                "action": act,
+                "verified": bool(act.get("verified", True)),
+            }
+
+        act = desktop.click_coordinates(cx, cy, button="left", clicks=2 if double_click else 1)
+        return {
+            "target": target,
+            "method": grounded.get("method", "vision_ocr"),
+            "center_points": {"x": cx, "y": cy},
+            "action": act,
+            "verified": bool(act.get("ok", True)),
+        }
+
+    def annotate_screen(
+        label: str,
+        x: float,
+        y: float,
+        width: float = 0.0,
+        height: float = 0.0,
+        duration_ms: int = 4000,
+    ) -> dict[str, Any]:
+        """Visually highlight a screen coordinate or bounding box without clicking."""
+        _emit_overlay(
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            label=label,
+            color="#38bdf8",
+            duration_ms=duration_ms,
+        )
+        return {
+            "annotated": True,
+            "label": label,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "duration_ms": duration_ms,
+        }
 
     def type_text(text: str) -> dict[str, Any]:
         return desktop.type_text(text)
@@ -495,6 +632,22 @@ def register_computer_tools(
             handler=click_coordinates,
             risk_level="approval_required",
             permission_category="input_control",
+        ),
+        ToolSpec(
+            name="click_on_screen",
+            description="SkyDive screen click: locate a visible button/label (AX -> Retina OCR), highlight it on screen, and click it.",
+            args_model=ClickOnScreenArgs,
+            handler=click_on_screen,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="annotate_screen",
+            description="Draw a non-destructive SkyDive visual highlight ring/box and caption on screen to guide the user without clicking.",
+            args_model=AnnotateScreenArgs,
+            handler=annotate_screen,
+            risk_level="safe",
+            permission_category="screen_observation",
         ),
         ToolSpec(
             name="type_text",

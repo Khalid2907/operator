@@ -7,6 +7,8 @@ from typing import Any, Protocol
 from app.agent.context import ConversationBuffer, compact_tool_outcome
 from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
+from app.computer.handoff import HandoffController
+from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
@@ -68,6 +70,8 @@ class Orchestrator:
         store: TaskStore | None = None,
         memory: MemoryManager | None = None,
         session_state: ComputerSessionState | None = None,
+        handoff: HandoffController | None = None,
+        perception: PerceptionEngine | None = None,
         tool_router: ToolRouter | None = None,
         conversation: ConversationBuffer | None = None,
         on_event: EventCallback | None = None,
@@ -82,6 +86,8 @@ class Orchestrator:
         self.store = store
         self.memory = memory
         self.session_state = session_state or ComputerSessionState()
+        self.handoff = handoff
+        self.perception = perception
         self.tool_router = tool_router or ToolRouter(registry, max_tools=12)
         self.conversation = conversation or ConversationBuffer(max_turns=6)
         self.on_event = on_event
@@ -169,6 +175,25 @@ class Orchestrator:
                 plan_json=plan_json,
             )
 
+        if self.handoff is not None:
+            self.handoff.begin_agent_control(goal)
+
+        # Capture fast (<20ms) live screen awareness so voice references ("here", "this app") work immediately
+        live_screen_line = ""
+        if self.perception is not None:
+            try:
+                front = self.perception.get_active_window()
+                app_name = str((front.get("app") or {}).get("name", ""))
+                win_title = str(front.get("window_title", ""))
+                if app_name:
+                    self.session_state.active_app = app_name
+                    if win_title:
+                        self.session_state.active_window_title = win_title
+                    win_part = f" | Window: {win_title}" if win_title else ""
+                    live_screen_line = f"Live desktop focus right now: App={app_name}{win_part}"
+            except Exception:
+                pass
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
         ]
@@ -176,6 +201,8 @@ class Orchestrator:
             mem_ctx = self.memory.format_context(query=goal)
             if mem_ctx:
                 messages.append({"role": "system", "content": mem_ctx})
+        if live_screen_line:
+            messages.append({"role": "system", "content": live_screen_line})
         session_ctx = self.session_state.format_prompt_context()
         if session_ctx:
             messages.append({"role": "system", "content": session_ctx})
@@ -217,8 +244,58 @@ class Orchestrator:
         total_eval_tokens = 0
         last_tps = 0.0
 
+        def _drain_live_redirects() -> None:
+            nonlocal routed_names, tools
+            if self.handoff is None:
+                return
+            redirects = self.handoff.pop_redirects()
+            if not redirects:
+                return
+            for instr in redirects:
+                self._emit({"type": "redirect", "instruction": instr})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": f"[LIVE VOICE REDIRECT]: {instr}",
+                    }
+                )
+                # Expand routed tools immediately for the redirected instruction
+                new_routed = self.tool_router.route(
+                    instr,
+                    session_state=self.session_state,
+                    extra_tools=extra_tools | set(routed_names),
+                )
+                routed_names = new_routed
+                tools = self.registry.to_ollama_tools(routed_names)
+
+        def _check_handoff_or_cancelled() -> str | None:
+            if self.handoff is None:
+                return None
+            if not self.handoff.wait_if_paused():
+                cancel_msg = "Stopped — you have full control."
+                if self.store is not None and task_id is not None:
+                    self.store.finish_task(
+                        task_id=task_id,
+                        status="cancelled",
+                        final_answer=cancel_msg,
+                        total_steps=steps_used,
+                        duration_ms=_elapsed_ms(),
+                        prompt_tokens=total_prompt_tokens,
+                        eval_tokens=total_eval_tokens,
+                        tools_routed=len(routed_names),
+                        tools_total=total_tools,
+                    )
+                self._emit({"type": "answer", "content": cancel_msg, "steps": steps_used})
+                return cancel_msg
+            _drain_live_redirects()
+            return None
+
         try:
             for step in range(1, self.max_steps + 1):
+                cancelled = _check_handoff_or_cancelled()
+                if cancelled is not None:
+                    return cancelled
+
                 steps_used = step
                 profile_name: ProfileName = "recovery" if in_recovery else "tool_call"
                 reply = self._call_model(messages, tools=tools, profile_name=profile_name)
@@ -268,6 +345,10 @@ class Orchestrator:
                     return answer
 
                 for call in tool_calls:
+                    cancelled = _check_handoff_or_cancelled()
+                    if cancelled is not None:
+                        return cancelled
+
                     fn = call["function"]
                     name = fn["name"]
                     raw_args = fn.get("arguments", {}) or {}
@@ -421,3 +502,6 @@ class Orchestrator:
                 )
             self._emit({"type": "error", "error": str(exc)})
             raise
+        finally:
+            if self.handoff is not None and not self.handoff.is_cancelled():
+                self.handoff.end_agent_control()
