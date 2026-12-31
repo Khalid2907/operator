@@ -32,13 +32,25 @@ ENV/
 
 # Runtime data, sandbox, third-party reference repos & private training vaults (NEVER commit)
 References/
+references/
 data/
 workspace/
 private/
 personal_data/
 personal_memory/
 training_data/
+chatgpt_export/
+*-data/
 .rivo-private/
+conversations-*.json
+conversation_summaries.json
+export_manifest.json
+message_feedback.json
+user_settings.json
+personal_voice_profile.json
+Modelfile.*
+*.jsonl
+*.dat
 *.db
 *.db-wal
 *.db-shm

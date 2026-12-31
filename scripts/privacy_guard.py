@@ -22,8 +22,11 @@ BLOCKED_PATH_PREFIXES = (
     "personal_memory/",
     "personal_data/",
     "training_data/",
+    "chatgpt_export/",
     ".rivo-private/",
 )
+
+BLOCKED_DIR_SUFFIXES = ("-data",)
 
 BLOCKED_EXTENSIONS = {
     ".db",
@@ -31,6 +34,8 @@ BLOCKED_EXTENSIONS = {
     ".db-shm",
     ".sqlite",
     ".sqlite3",
+    ".jsonl",
+    ".dat",
     ".pem",
     ".key",
     ".p12",
@@ -51,7 +56,17 @@ BLOCKED_FILENAMES = {
     "privacy_blocklist.txt",
     "memory_manifest.json",
     "interaction_history.db",
+    "export_manifest.json",
+    "conversation_summaries.json",
+    "message_feedback.json",
+    "user_settings.json",
+    "personal_voice_profile.json",
 }
+
+BLOCKED_FILENAME_PREFIXES = (
+    "conversations-",
+    "modelfile.",
+)
 
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("OpenAI/Stripe-style secret key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
@@ -98,8 +113,14 @@ def check_path_violation(rel_path: str) -> str | None:
     for prefix in BLOCKED_PATH_PREFIXES:
         if lower.startswith(prefix) or f"/{prefix}" in lower:
             return f"Blocked private/training directory path: '{norm}'"
-    if p.name.lower() in BLOCKED_FILENAMES or (
-        p.name.lower().startswith(".env") and p.name.lower() != ".env.example"
+    for part in p.parts[:-1]:
+        if any(part.lower().endswith(sfx) for sfx in BLOCKED_DIR_SUFFIXES):
+            return f"Blocked private export directory path: '{norm}'"
+    fname = p.name.lower()
+    if (
+        fname in BLOCKED_FILENAMES
+        or any(fname.startswith(pfx) for pfx in BLOCKED_FILENAME_PREFIXES)
+        or (fname.startswith(".env") and fname != ".env.example")
     ):
         return f"Blocked private filename: '{norm}'"
     if p.suffix.lower() in BLOCKED_EXTENSIONS:

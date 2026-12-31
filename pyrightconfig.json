@@ -3,8 +3,10 @@
   "venv": ".venv",
   "exclude": [
     "References",
+    "references",
     "data",
     "workspace",
-    ".venv"
+    ".venv",
+    "*-data"
   ]
 }

@@ -62,6 +62,26 @@ class PrivateVault:
     def voice_settings_path(self) -> Path:
         return self.root / "voice_settings.json"
 
+    @property
+    def personal_voice_db_path(self) -> Path:
+        return self.root / "personal_voice.db"
+
+    @property
+    def personal_voice_profile_path(self) -> Path:
+        return self.root / "personal_voice_profile.json"
+
+    @property
+    def chatgpt_export_dir(self) -> Path:
+        return self.training_data_dir / "chatgpt_export"
+
+    @property
+    def sft_dir(self) -> Path:
+        return self.training_data_dir / "sft"
+
+    @property
+    def modelfile_path(self) -> Path:
+        return self.training_data_dir / "Modelfile.rivo-personal"
+
     def ensure_initialized(self) -> dict[str, Any]:
         """Create isolated vault directory tree and enforce owner-only permissions (700/600)."""
         subdirs = (
