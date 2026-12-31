@@ -265,6 +265,8 @@ class ToolRouter:
 
         if "discover_tools" in available:
             _add("discover_tools")
+        if "read_skill" in available:
+            _add("read_skill")
 
         if ranked_domains:
             for dom, _ in ranked_domains[:2]:

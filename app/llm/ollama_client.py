@@ -1,9 +1,52 @@
+import json
+import re
 import time
 from typing import Any
 
 import requests
 
 from app.llm.profiles import InferenceMetrics
+
+# Qwen 3.5 occasionally leaks `/think` or `/no_think` directives into content or tool arguments.
+_QWEN_THINK_TAG_RE = re.compile(r"(?:^|\s)/(?:no_)?think(?:\s|$)", re.IGNORECASE)
+
+
+def _scrub_qwen_value(val: Any) -> Any:
+    if isinstance(val, str):
+        cleaned = _QWEN_THINK_TAG_RE.sub(" ", val).strip()
+        return cleaned
+    if isinstance(val, list):
+        return [_scrub_qwen_value(v) for v in val]
+    if isinstance(val, dict):
+        return {k: _scrub_qwen_value(v) for k, v in val.items()}
+    return val
+
+
+def sanitize_ollama_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Scrub leaked Qwen `/think` tokens and normalize JSON-string tool arguments."""
+    out = dict(message)
+    if isinstance(out.get("content"), str) and ("/think" in out["content"].lower() or "/no_think" in out["content"].lower()):
+        out["content"] = _QWEN_THINK_TAG_RE.sub(" ", out["content"]).strip()
+
+    raw_calls = out.get("tool_calls")
+    if isinstance(raw_calls, list) and raw_calls:
+        cleaned_calls: list[dict[str, Any]] = []
+        for call in raw_calls:
+            if not isinstance(call, dict):
+                continue
+            fn = dict(call.get("function") or {})
+            args = fn.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    parsed = json.loads(args)
+                    args = parsed if isinstance(parsed, dict) else {}
+                except json.JSONDecodeError:
+                    args = {}
+            if isinstance(args, dict):
+                fn["arguments"] = _scrub_qwen_value(args)
+            cleaned_calls.append({**call, "function": fn})
+        out["tool_calls"] = cleaned_calls
+    return out
 
 
 class OllamaClient:
@@ -104,7 +147,7 @@ class OllamaClient:
                 data = response.json()
                 total_ms = int((time.perf_counter() - started) * 1000)
                 self._record_metrics(data, total_ms)
-                return data["message"]
+                return sanitize_ollama_message(data["message"])
             except (requests.ConnectionError, requests.Timeout) as exc:
                 last_exc = exc
                 if attempt == 0:

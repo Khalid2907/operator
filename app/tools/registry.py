@@ -1,3 +1,4 @@
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ class ToolSpec:
     risk_level: RiskLevel = "approval_required"
     permission_category: PermissionCategory | None = None
     verifier: VerifierFn | None = None
+    timeout_seconds: float = 45.0
 
 
 def _compact_schema(obj: Any) -> Any:
@@ -84,8 +86,43 @@ def _format_validation_error(tool_name: str, exc: ValidationError, args_model: t
 class ToolRegistry:
     """Stores approved tools, exports compact Ollama schemas, and runs validated + verified calls."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_concurrent_tools: int = 4) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self._exec_sem = threading.Semaphore(max(1, max_concurrent_tools))
+
+    def _run_with_timeout(
+        self,
+        handler: Callable[..., Any],
+        clean_args: dict[str, Any],
+        timeout_seconds: float,
+    ) -> Any:
+        """Execute a tool handler under a bounded concurrency semaphore + daemon timeout guard."""
+        if timeout_seconds <= 0:
+            return handler(**clean_args)
+
+        acquired = self._exec_sem.acquire(timeout=min(5.0, timeout_seconds))
+        if not acquired:
+            raise TimeoutError("Too many concurrent tool executions in flight.")
+
+        box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def _target() -> None:
+            try:
+                box["value"] = handler(**clean_args)
+            except BaseException as exc:  # noqa: BLE001
+                box["error"] = exc
+            finally:
+                done.set()
+                self._exec_sem.release()
+
+        worker = threading.Thread(target=_target, name="rivo-tool-exec", daemon=True)
+        worker.start()
+        if not done.wait(timeout=timeout_seconds):
+            raise TimeoutError(f"Tool execution timed out after {timeout_seconds:.1f}s.")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
 
     def register(self, spec: ToolSpec) -> None:
         if spec.name in self._tools:
@@ -121,8 +158,10 @@ class ToolRegistry:
         name: str,
         raw_args: dict[str, Any] | None,
         permissions: PermissionChecker,
+        *,
+        turn_tainted: bool = False,
     ) -> dict[str, Any]:
-        """Validate arguments, enforce permissions, run tool, verify outcome, and time execution."""
+        """Validate arguments, enforce permissions, run tool under timeout, verify, and time execution."""
         started = time.perf_counter()
 
         def _elapsed_ms() -> int:
@@ -156,6 +195,7 @@ class ToolRegistry:
             spec.risk_level,
             clean_args,
             category=spec.permission_category,
+            turn_tainted=turn_tainted,
         )
 
         if not perm.allowed:
@@ -169,7 +209,7 @@ class ToolRegistry:
             }
 
         try:
-            result = spec.handler(**clean_args)
+            result = self._run_with_timeout(spec.handler, clean_args, spec.timeout_seconds)
             outcome: dict[str, Any] = {
                 "ok": True,
                 "result": result,

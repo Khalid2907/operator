@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -14,6 +16,9 @@ from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
 from app.llm.schemas import ExecutionPlan
 from app.security.permissions import PermissionChecker
+from app.security.redactor import SecretRedactor, get_default_redactor
+from app.security.untrusted import fence_tool_output_for_model, is_web_taint_source_tool
+from app.skills.loader import SkillRegistry
 from app.storage.database import TaskStore
 from app.tools.registry import ToolRegistry
 from app.tools.router import ToolRouter
@@ -67,6 +72,9 @@ _SCREEN_CONTROL_TOOLS = frozenset(
     }
 )
 
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+
 
 def _needs_planning(goal: str) -> bool:
     """Skip the separate Planner LLM call on short/direct requests to cut latency."""
@@ -76,8 +84,65 @@ def _needs_planning(goal: str) -> bool:
     return any(hint in lowered for hint in _MULTI_STEP_HINTS)
 
 
+def detect_ping_pong_cycle(recent_signatures: list[str]) -> int | None:
+    """Detect A->B->A->B (period 2) or A->B->C->A->B->C (period 3) tool oscillation cycles."""
+    n = len(recent_signatures)
+    if n >= 4:
+        tail4 = recent_signatures[-4:]
+        if tail4[0] == tail4[2] and tail4[1] == tail4[3] and tail4[0] != tail4[1]:
+            return 2
+    if n >= 6:
+        tail6 = recent_signatures[-6:]
+        if tail6[:3] == tail6[3:] and len(set(tail6[:3])) > 1:
+            return 3
+    return None
+
+
+def extract_plain_text_tool_calls(
+    content: str,
+    allowed_tools: set[str],
+) -> list[dict[str, Any]]:
+    """Rescue leaked JSON or `<tool_call>{...}</tool_call>` payloads emitted in plain assistant text.
+
+    Only promotes calls targeting an actually registered tool name with a valid JSON dict body.
+    """
+    text = (content or "").strip()
+    if not text or "{" not in text or '"name"' not in text:
+        return []
+
+    candidates: list[str] = []
+    tag_matches = _TOOL_CALL_TAG_RE.findall(text)
+    if tag_matches:
+        candidates.extend(tag_matches)
+    else:
+        fence_matches = _FENCED_JSON_RE.findall(text)
+        if fence_matches:
+            candidates.extend(fence_matches)
+        elif text.startswith("{") and text.endswith("}"):
+            candidates.append(text)
+
+    promoted: list[dict[str, Any]] = []
+    for raw in candidates[:3]:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        name = parsed.get("name")
+        if not isinstance(name, str) or name not in allowed_tools:
+            continue
+        args = parsed.get("arguments", {})
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            continue
+        promoted.append({"function": {"name": name, "arguments": args}})
+    return promoted
+
+
 class Orchestrator:
-    """Runs plan-then-execute with dynamic tool routing, multi-turn context, verification & recovery."""
+    """Runs plan-then-execute with single-system folding, taint/fencing, verification & recovery."""
 
     def __init__(
         self,
@@ -89,6 +154,8 @@ class Orchestrator:
         planner: Planner | None = None,
         store: TaskStore | None = None,
         memory: MemoryManager | None = None,
+        skills: SkillRegistry | None = None,
+        redactor: SecretRedactor | None = None,
         session_state: ComputerSessionState | None = None,
         handoff: HandoffController | None = None,
         perception: PerceptionEngine | None = None,
@@ -105,6 +172,8 @@ class Orchestrator:
         self.planner = planner
         self.store = store
         self.memory = memory
+        self.skills = skills
+        self.redactor = redactor or get_default_redactor()
         self.session_state = session_state or ComputerSessionState()
         self.handoff = handoff
         self.perception = perception
@@ -164,7 +233,7 @@ class Orchestrator:
         )
 
     def run(self, goal: str) -> str:
-        """Execute a task with dynamic tool routing, multi-turn history, verification, and replanning."""
+        """Execute a task with dynamic tool routing, single-system folding, taint fencing, and recovery."""
         started = time.perf_counter()
 
         def _elapsed_ms() -> int:
@@ -214,18 +283,31 @@ class Orchestrator:
             except Exception:
                 pass
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.system_prompt},
-        ]
+        # Single-System-Message Folding: Qwen 3.5 chat templates degrade when multiple
+        # `role: "system"` messages appear after index 0, so merge all system context into messages[0].
+        system_sections: list[str] = [self.system_prompt]
         if self.memory is not None:
             mem_ctx = self.memory.format_context(query=goal)
             if mem_ctx:
-                messages.append({"role": "system", "content": mem_ctx})
+                system_sections.append(mem_ctx)
+        if self.skills is not None:
+            skills_catalog = self.skills.format_catalog()
+            if skills_catalog:
+                system_sections.append(skills_catalog)
         if live_screen_line:
-            messages.append({"role": "system", "content": live_screen_line})
+            system_sections.append(live_screen_line)
         session_ctx = self.session_state.format_prompt_context()
         if session_ctx:
-            messages.append({"role": "system", "content": session_ctx})
+            system_sections.append(session_ctx)
+        if plan is not None and any(step.tool != "none" for step in plan.steps):
+            system_sections.append(
+                "EXECUTION PLAN (follow as a guide, adjusting if tool outputs show something different):\n"
+                f"{self._format_plan(plan)}"
+            )
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": "\n\n".join(system_sections)},
+        ]
 
         # Inject bounded multi-turn history for natural follow-up instructions
         prior_msgs = self.conversation.to_messages()
@@ -233,19 +315,10 @@ class Orchestrator:
             messages.extend(prior_msgs)
 
         messages.append({"role": "user", "content": goal})
-        if plan is not None and any(step.tool != "none" for step in plan.steps):
-            messages.append(
-                {
-                    "role": "system",
-                    "content": (
-                        "Follow this execution plan as a guide, adjusting if tool "
-                        f"outputs show something different:\n{self._format_plan(plan)}"
-                    ),
-                }
-            )
 
-        # Dynamic intent-based tool routing (cuts 52+ schemas to ~8-12 relevant schemas)
-        total_tools = len(self.registry.list_tools())
+        # Dynamic intent-based tool routing (cuts 55+ schemas to ~8-12 relevant schemas)
+        all_registered = set(self.registry.list_tools())
+        total_tools = len(all_registered)
         extra_tools: set[str] = set()
         routed_names = self.tool_router.route(
             goal,
@@ -258,6 +331,8 @@ class Orchestrator:
         last_blocked_signature: str | None = None
         last_call_signature: str | None = None
         same_call_streak = 0
+        recent_signatures: deque[str] = deque(maxlen=12)
+        turn_tainted = False
         steps_used = 0
         replanned = False
         in_recovery = False
@@ -329,10 +404,20 @@ class Orchestrator:
                     if m.tokens_per_sec > 0:
                         last_tps = m.tokens_per_sec
 
+                tool_calls = reply.get("tool_calls") or []
+                if not tool_calls:
+                    # Plain-text tool-call repair promoter for local 4B models that leak raw JSON
+                    promoted = extract_plain_text_tool_calls(
+                        str(reply.get("content") or ""),
+                        all_registered,
+                    )
+                    if promoted:
+                        tool_calls = promoted
+                        reply = {**reply, "tool_calls": promoted}
+
                 messages.append(reply)
                 in_recovery = False
 
-                tool_calls = reply.get("tool_calls") or []
                 if not tool_calls:
                     answer = reply.get("content", "").strip()
                     elapsed = _elapsed_ms()
@@ -344,6 +429,7 @@ class Orchestrator:
                         "tools_total": total_tools,
                         "steps": steps_used,
                         "duration_ms": elapsed,
+                        "turn_tainted": turn_tainted,
                     }
                     self.conversation.add_turn(
                         goal,
@@ -354,7 +440,7 @@ class Orchestrator:
                         self.store.finish_task(
                             task_id=task_id,
                             status="completed",
-                            final_answer=answer,
+                            final_answer=self.redactor.redact_text(answer),
                             total_steps=steps_used,
                             duration_ms=elapsed,
                             prompt_tokens=total_prompt_tokens,
@@ -386,14 +472,25 @@ class Orchestrator:
                         last_call_signature = signature
                         same_call_streak = 1
 
+                    recent_signatures.append(signature)
+                    ping_pong_period = detect_ping_pong_cycle(list(recent_signatures))
+
                     outcome: dict[str, Any]
-                    if signature == last_blocked_signature or same_call_streak >= 3:
+                    if (
+                        signature == last_blocked_signature
+                        or same_call_streak >= 3
+                        or ping_pong_period is not None
+                    ):
+                        reason_detail = (
+                            f"Ping-pong oscillation cycle (period {ping_pong_period}) detected."
+                            if ping_pong_period is not None
+                            else "Repeated identical tool call blocked by loop guard."
+                        )
                         outcome = {
                             "ok": False,
                             "error": (
-                                "Repeated identical tool call blocked by loop guard. "
-                                "Do NOT call the same tool with the same arguments again; "
-                                "try a different tool or explain clearly to the user."
+                                f"{reason_detail} Do NOT repeat this tool cycle; "
+                                "try a genuinely different approach or explain the blocker clearly."
                             ),
                             "risk_level": None,
                             "decision": "loop_guard_blocked",
@@ -402,13 +499,30 @@ class Orchestrator:
                     else:
                         if self.handoff is not None and name in _SCREEN_CONTROL_TOOLS:
                             self.handoff.activate_screen_control(f"Running {name.replace('_', ' ')}")
-                        self._emit({"type": "tool_call", "step": step, "tool": name, "args": raw_args})
-                        print(f"[Step {step}] Tool call: {name}({raw_args})")
+                        safe_args_for_ui = self.redactor.redact_value(raw_args)
+                        self._emit({"type": "tool_call", "step": step, "tool": name, "args": safe_args_for_ui})
+                        print(f"[Step {step}] Tool call: {name}({safe_args_for_ui})")
                         outcome = self.registry.execute(
-                            name, raw_args, self.permissions
+                            name,
+                            raw_args,
+                            self.permissions,
+                            turn_tainted=turn_tainted,
                         )
                         status = "OK" if outcome.get("ok") else "ERROR"
                         self.session_state.record_tool_outcome(name, raw_args, outcome)
+
+                        if is_web_taint_source_tool(name) and outcome.get("ok"):
+                            turn_tainted = True
+
+                        # Stage-1 loop warning on 2nd consecutive identical call before hard-blocking on 3rd
+                        if same_call_streak == 2 and outcome.get("ok"):
+                            outcome = {
+                                **outcome,
+                                "loop_warning": (
+                                    "Notice: you just ran this exact tool with identical arguments twice. "
+                                    "Do not call it a third time; move to the next step or answer the user."
+                                ),
+                            }
 
                         # Dynamic tool expansion when discover_tools returns new matching tools
                         if name == "discover_tools" and outcome.get("ok"):
@@ -440,37 +554,42 @@ class Orchestrator:
                                 ),
                             }
 
-                        self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": outcome})
+                        redacted_outcome = self.redactor.redact_value(outcome)
+                        self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": redacted_outcome})
                         print(
                             f"[Step {step}] Result ({status}, {outcome.get('duration_ms', 0)}ms): "
-                            f"{outcome}"
+                            f"{redacted_outcome}"
                         )
                         if (not outcome.get("ok")) or outcome.get("risk_level") == "approval_required":
                             last_blocked_signature = signature
                         else:
                             last_blocked_signature = None
 
+                    redacted_for_log = self.redactor.redact_value(outcome)
                     if self.store is not None and task_id is not None:
                         self.store.log_tool_event(
                             task_id=task_id,
                             step_number=step,
                             tool_name=name,
-                            arguments=raw_args,
+                            arguments=self.redactor.redact_value(raw_args),
                             risk_level=outcome.get("risk_level"),
                             decision=outcome.get("decision"),
                             ok=bool(outcome.get("ok")),
-                            result=outcome.get("result", outcome.get("error")),
+                            result=redacted_for_log.get("result", redacted_for_log.get("error")),
                             duration_ms=int(outcome.get("duration_ms", 0)),
                         )
 
+                    compact_payload = compact_tool_outcome(redacted_for_log)
+                    fenced_payload = fence_tool_output_for_model(name, compact_payload)
                     messages.append(
                         {
                             "role": "tool",
-                            "content": compact_tool_outcome(outcome),
+                            "content": fenced_payload,
                         }
                     )
 
-                    # Trigger targeted dynamic replanning once on recoverable multi-step failure
+                    # Trigger targeted dynamic replanning once on recoverable multi-step failure.
+                    # Sent as a `user` runtime update (not a mid-conversation `system` message!).
                     if (
                         not outcome.get("ok")
                         and plan is not None
@@ -490,8 +609,8 @@ class Orchestrator:
                             self._emit({"type": "plan", "plan": f"[REVISED]\n{formatted_replan}"})
                             messages.append(
                                 {
-                                    "role": "system",
-                                    "content": f"Revised plan after error:\n{formatted_replan}",
+                                    "role": "user",
+                                    "content": f"[RUNTIME PLAN UPDATE]\nRevised plan after error:\n{formatted_replan}",
                                 }
                             )
                         except Exception:
@@ -522,7 +641,7 @@ class Orchestrator:
                 self.store.finish_task(
                     task_id=task_id,
                     status="failed",
-                    final_answer=str(exc),
+                    final_answer=self.redactor.redact_text(str(exc)),
                     total_steps=steps_used,
                     duration_ms=_elapsed_ms(),
                     prompt_tokens=total_prompt_tokens,
@@ -530,7 +649,7 @@ class Orchestrator:
                     tools_routed=len(routed_names),
                     tools_total=total_tools,
                 )
-            self._emit({"type": "error", "error": str(exc)})
+            self._emit({"type": "error", "error": self.redactor.redact_text(str(exc))})
             raise
         finally:
             if self.handoff is not None and not self.handoff.is_cancelled():

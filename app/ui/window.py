@@ -43,6 +43,7 @@ from app.voice.commands import (
     parse_voice_approval,
     play_sound_cue,
 )
+from app.voice.fast_path import normalize_voice_transcript, try_instant_command
 from app.voice.stt import MacOSSpeechRecognizer, VoiceEvent
 from app.voice.tts import VoiceSpeaker, list_available_voices
 
@@ -966,9 +967,15 @@ class RivoMainWindow(QMainWindow):
 
     def _on_voice_final(self, text: str) -> None:
         self._set_listening_ui(False)
-        cleaned = text.strip()
+        cleaned = normalize_voice_transcript(text)
         if not cleaned:
             self.hud.set_voice_state("idle", "Didn't catch anything — click Talk to try again.")
+            self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+            return
+
+        # Software echo rejection: drop mic pickup of Rivo's own recent TTS output
+        if self.speaker.is_own_echo(cleaned):
+            self.hud.set_voice_state("idle", "Ignored speaker echo.")
             self.status_label.setText(f"Ready • Model: {self._rt['model']}")
             return
 
@@ -1060,6 +1067,21 @@ class RivoMainWindow(QMainWindow):
             f"<b style='color:#93c5fd;'>Task:</b> <span style='color:#f8fafc;'>{safe_goal}</span>"
             "</div>"
         )
+
+        # Zero-LLM instant fast-path (~50ms, 0 tokens) for unambiguous time/date/single-app commands
+        instant = try_instant_command(
+            goal,
+            desktop=self._rt.get("desktop_ctrl"),
+            permissions=self._rt.get("permissions"),
+        )
+        if instant is not None:
+            self.monitor_view.append(
+                "<div style='color:#34d399; font-size:11px; margin:4px 0 8px 0;'>"
+                f"⚡ Instant fast-path ({html.escape(str(instant['action']))}) • 0 LLM tokens</div>"
+            )
+            self._on_agent_finished(str(instant["answer"]))
+            return
+
         self.send_btn.setEnabled(False)
         self.status_label.setText(f"Running… • Model: {self._rt['model']}")
         self.hud.set_voice_state("thinking", goal)
@@ -1125,6 +1147,8 @@ class RivoMainWindow(QMainWindow):
                 f"<pre style='margin:0; font-family:Menlo,Monaco,monospace; font-size:11px; color:#cbd5e1;'>{body}</pre>"
                 "</div>"
             )
+        elif etype == "overlay_capture_pause":
+            self.overlay.set_capture_paused(bool(event.get("paused", False)))
         elif etype == "overlay_highlight":
             play_sound_cue("click")
             self.overlay.show_target(

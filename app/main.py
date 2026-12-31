@@ -23,6 +23,7 @@ from app.rag.embeddings import OllamaEmbedder
 from app.rag.retrieval import KnowledgeBase, register_rag_tools
 from app.security.permissions import PermissionChecker
 from app.security.vault import PrivateVault
+from app.skills.loader import SkillRegistry, register_skill_tools
 from app.storage.database import TaskStore
 from app.tools.browser import register_browser_tools
 from app.tools.computer import register_computer_tools
@@ -115,6 +116,15 @@ def build_runtime(
     register_memory_tools(registry, memory)
     register_rag_tools(registry, kb, resolved_workspace)
 
+    repo_root = Path(__file__).resolve().parents[1]
+    skills = SkillRegistry(
+        search_dirs=[
+            (repo_root / "skills", "bundled"),
+            (vault.skills_dir, "private"),
+        ]
+    )
+    register_skill_tools(registry, skills)
+
     tool_router = ToolRouter(registry, max_tools=int(os.getenv("RIVO_MAX_ROUTED_TOOLS", "12")))
     conversation = ConversationBuffer(max_turns=6)
 
@@ -140,6 +150,7 @@ def build_runtime(
         planner=planner,
         store=store,
         memory=memory,
+        skills=skills,
         session_state=session_state,
         handoff=handoff,
         perception=perception,
@@ -155,6 +166,7 @@ def build_runtime(
         "workspace": resolved_workspace,
         "db_path": resolved_db,
         "vault": vault,
+        "skills": skills,
         "client": client,
         "planner": planner,
         "permissions": checker,

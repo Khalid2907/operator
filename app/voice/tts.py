@@ -2,8 +2,12 @@ import queue
 import re
 import subprocess
 import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
+
+_ECHO_WORD_RE = re.compile(r"[\w\u0600-\u06ff]+", re.UNICODE)
 
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -140,10 +144,68 @@ class VoiceSpeaker:
         self._current_proc: subprocess.Popen[bytes] | None = None
         self._speaking = False
         self._closed = False
+        self._recent_spoken: deque[tuple[float, list[str]]] = deque(maxlen=24)
         self._worker = threading.Thread(
             target=self._run_loop, name="rivo-tts", daemon=True
         )
         self._worker.start()
+
+    @staticmethod
+    def _echo_tokens(text: str) -> list[str]:
+        return [tok.lower() for tok in _ECHO_WORD_RE.findall(text or "") if tok]
+
+    def remember_said(self, text: str) -> None:
+        """Record recently spoken text so MacBook speaker bleed is rejected as self-echo."""
+        tokens = self._echo_tokens(text)
+        if not tokens:
+            return
+        with self._lock:
+            self._recent_spoken.append((time.monotonic(), tokens))
+
+    def is_own_echo(self, heard: str, *, window_s: float = 20.0) -> bool:
+        """Return True if `heard` looks like Rivo's own recent TTS output picked up by the mic.
+
+        Uses sequence-aware 3-gram overlap (or high word overlap for short 2-4 word phrases)
+        over the last `window_s` seconds (adapted from OpenUltron's echo rejection).
+        """
+        heard_tokens = self._echo_tokens(heard)
+        if len(heard_tokens) < 2:
+            return False
+
+        now = time.monotonic()
+        with self._lock:
+            recent = [toks for ts, toks in self._recent_spoken if (now - ts) <= window_s]
+        if not recent:
+            return False
+
+        # Combine recent utterances in window
+        spoken_pool: list[str] = []
+        for toks in recent:
+            spoken_pool.extend(toks)
+        if len(spoken_pool) < 2:
+            return False
+
+        # Check contiguous 3-word phrase match (high precision, handles partial bleed)
+        if len(heard_tokens) >= 3 and len(spoken_pool) >= 3:
+            spoken_trigrams = {
+                (spoken_pool[i], spoken_pool[i + 1], spoken_pool[i + 2])
+                for i in range(len(spoken_pool) - 2)
+            }
+            heard_trigrams = [
+                (heard_tokens[i], heard_tokens[i + 1], heard_tokens[i + 2])
+                for i in range(len(heard_tokens) - 2)
+            ]
+            if any(tg in spoken_trigrams for tg in heard_trigrams):
+                return True
+
+        # Short utterance (2-5 words): require >= 75% word overlap with recently spoken words
+        if len(heard_tokens) <= 5:
+            spoken_set = set(spoken_pool)
+            hits = sum(1 for tok in heard_tokens if tok in spoken_set)
+            if (hits / len(heard_tokens)) >= 0.75:
+                return True
+
+        return False
 
     @property
     def is_speaking(self) -> bool:
@@ -172,6 +234,7 @@ class VoiceSpeaker:
             return []
         chunks = split_sentences(text)
         for chunk in chunks:
+            self.remember_said(chunk)
             self._queue.put(chunk)
         return chunks
 
