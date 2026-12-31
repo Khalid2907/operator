@@ -80,3 +80,13 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - **`app/computer/session_state.py`, `app/security/permissions.py`, `app/tools/registry.py`, `app/tools/computer.py`:** Temporary session state separated from `PersonalMemoryStore`, configurable autonomy levels (`assisted`/`balanced`/`autonomous`) with 11 permission categories and optional `data/autonomy_policy.json`, deterministic tool verifiers, and 26 new computer-use tools (`52` total tools).
 - **`docs/computer_use/`:** Delivered all 6 reports (`SYSTEM_RECONNAISSANCE.md`, `DEVICE_RESOURCE_INVENTORY.md`, `COMPUTER_USE_ARCHITECTURE.md`, `PERMISSION_AND_SECURITY_AUDIT.md`, `COMPUTER_USE_IMPLEMENTATION_ROADMAP.md`, `FIRST_CONTACT_EXECUTION_REPORT.md`) including live Apple M5 `qwen3.5` (2B/4B/9B) vision benchmarks and First Contact execution trace.
 
+---
+
+## 2026-12-31 — Model Optimization & Agent Intelligence Upgrade (4.31× Speedup)
+
+### Bottlenecks Diagnosed & Fixed
+1. **52-Tool Prompt Bloat (`6,521` prompt tokens / `6.76 s` per call on `qwen3.5:4b`):** Added `ToolRouter` (`app/tools/router.py`) + dynamic `discover_tools` escape hatch, cutting prompt schemas to `4–12` relevant tools per turn (`1,311` avg prompt tokens, **-79.9%** tokens, **`1,570 ms`** avg latency = **`4.31×` faster** on Apple M5, and fixed `browser_navigate` vs `open_browser_tab` confusion).
+2. **Real Ollama `qwen3.5` XML Tool-Call Bug Discovered & Fixed:** Empirically discovered on Ollama `0.40.26` (`mlx`) that setting `repeat_penalty > 1.0` penalizes repeated closing XML tokens (`</function>` vs `</parameter>`) inside Qwen 3.5's native tool-call format, causing HTTP 500 `XML syntax error`. Locked `repeat_penalty=1.0` across all `InferenceProfile` presets (`app/llm/profiles.py`) and added automatic XML-glitch retry self-healing in `OllamaClient.chat_messages()`.
+3. **Multi-Turn Memory & Context Compaction (`app/agent/context.py`):** Added bounded `ConversationBuffer` (`max_turns=6`, resettable via UI `Clear` / CLI `clear`) and `compact_tool_outcome()` to prevent large JSON tool outputs from blowing up the 4B KV cache.
+4. **Argument Auto-Repair, Dynamic Replanning & Hybrid Grounding:** Added safe single-field alias auto-repair (`app→app_name`, `file→path`, etc.) + concise 1-line validation errors in `ToolRegistry`, `Planner.replan()` triggered once on recoverable multi-step failures, 3-tier Retina-scaled `ground_ui_target` (`AX → Vision fast OCR → VLM`), and real token/speed telemetry in SQLite `TaskStore` and the PySide6 Execution Monitor.
+
