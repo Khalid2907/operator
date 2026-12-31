@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -13,9 +14,11 @@ VerifierFn = Callable[[dict[str, Any], Any], dict[str, Any]]
 # Safe unambiguous single-field parameter aliases commonly emitted by small local LLMs
 _ARG_ALIASES: dict[str, tuple[str, ...]] = {
     "app_name": ("app", "application", "name"),
-    "path": ("file", "filepath", "file_path", "dir", "directory", "folder"),
-    "source": ("src", "from", "old_path"),
-    "destination": ("dst", "dest", "to", "new_path"),
+    "path": ("file", "filepath", "file_path", "dir", "directory", "folder", "target_dir"),
+    "source": ("src", "from", "old_path", "source_path"),
+    "destination": ("dst", "dest", "to", "new_path", "target_path"),
+    "new_name": ("name", "destination", "target_name", "rename_to"),
+    "plan_id": ("tx_id", "transaction_id", "id"),
     "url": ("link", "href", "uri"),
     "query": ("q", "search", "keyword", "term"),
     "image_path": ("image", "screenshot", "path"),
@@ -33,6 +36,33 @@ class ToolSpec:
     permission_category: PermissionCategory | None = None
     verifier: VerifierFn | None = None
     timeout_seconds: float = 45.0
+    read_only: bool = False
+
+
+def classify_error(exc: BaseException) -> str:
+    """Map Python/tool exceptions into actionable recovery categories."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, FileNotFoundError):
+        return "not_found"
+    if isinstance(exc, FileExistsError):
+        return "already_exists"
+    if isinstance(exc, PermissionError):
+        return "scope_denied"
+    if isinstance(exc, LookupError):
+        return "ui_not_found"
+    msg = str(exc).lower()
+    if "accessibility permission" in msg or "screen recording permission" in msg or "permission_required" in msg:
+        return "os_permission_required"
+    if "not found" in msg or "no such file" in msg:
+        return "not_found"
+    if "outside" in msg and ("scope" in msg or "authorized" in msg or "workspace" in msg):
+        return "scope_denied"
+    if "timed out" in msg or "timeout" in msg:
+        return "timeout"
+    if "cancelled" in msg or "canceled" in msg:
+        return "cancelled"
+    return "tool_error"
 
 
 def _compact_schema(obj: Any) -> Any:
@@ -88,15 +118,20 @@ class ToolRegistry:
 
     def __init__(self, *, max_concurrent_tools: int = 4) -> None:
         self._tools: dict[str, ToolSpec] = {}
-        self._exec_sem = threading.Semaphore(max(1, max_concurrent_tools))
+        self._max_concurrent = max(1, max_concurrent_tools)
+        self._exec_sem = threading.Semaphore(self._max_concurrent)
 
     def _run_with_timeout(
         self,
         handler: Callable[..., Any],
         clean_args: dict[str, Any],
         timeout_seconds: float,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> Any:
-        """Execute a tool handler under a bounded concurrency semaphore + daemon timeout guard."""
+        """Execute a tool handler under a bounded semaphore + cancellation-aware timeout guard."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Tool execution cancelled by user.")
         if timeout_seconds <= 0:
             return handler(**clean_args)
 
@@ -118,8 +153,16 @@ class ToolRegistry:
 
         worker = threading.Thread(target=_target, name="rivo-tool-exec", daemon=True)
         worker.start()
-        if not done.wait(timeout=timeout_seconds):
-            raise TimeoutError(f"Tool execution timed out after {timeout_seconds:.1f}s.")
+
+        deadline = time.monotonic() + timeout_seconds
+        while not done.is_set():
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Tool execution cancelled by user.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Tool execution timed out after {timeout_seconds:.1f}s.")
+            done.wait(timeout=min(0.1, remaining))
+
         if "error" in box:
             raise box["error"]
         return box.get("value")
@@ -153,6 +196,55 @@ class ToolRegistry:
             for spec in specs
         ]
 
+    def can_run_parallel(self, names: list[str]) -> bool:
+        """True when all calls in a batch are independent safe read-only observations."""
+        if len(names) < 2:
+            return False
+        for name in names:
+            spec = self._tools.get(name)
+            if spec is None or spec.risk_level != "safe":
+                return False
+            if not (spec.read_only or spec.permission_category in {"filesystem_read", "screen_observation"}):
+                return False
+        return True
+
+    def execute_batch(
+        self,
+        calls: list[tuple[str, dict[str, Any] | None]],
+        permissions: PermissionChecker,
+        *,
+        turn_tainted: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute independent safe read-only calls concurrently; otherwise preserve strict order."""
+        names = [c[0] for c in calls]
+        if not self.can_run_parallel(names):
+            return [
+                self.execute(
+                    n,
+                    a,
+                    permissions,
+                    turn_tainted=turn_tainted,
+                    cancel_event=cancel_event,
+                )
+                for n, a in calls
+            ]
+
+        max_workers = min(len(calls), self._max_concurrent)
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="rivo-batch") as pool:
+            futs = [
+                pool.submit(
+                    self.execute,
+                    n,
+                    a,
+                    permissions,
+                    turn_tainted=turn_tainted,
+                    cancel_event=cancel_event,
+                )
+                for n, a in calls
+            ]
+            return [f.result() for f in futs]
+
     def execute(
         self,
         name: str,
@@ -160,6 +252,7 @@ class ToolRegistry:
         permissions: PermissionChecker,
         *,
         turn_tainted: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Validate arguments, enforce permissions, run tool under timeout, verify, and time execution."""
         started = time.perf_counter()
@@ -172,6 +265,7 @@ class ToolRegistry:
             return {
                 "ok": False,
                 "error": f"Unknown tool: '{name}'. Use discover_tools to find valid tool names.",
+                "error_type": "unknown_tool",
                 "risk_level": None,
                 "decision": None,
                 "duration_ms": _elapsed_ms(),
@@ -184,6 +278,7 @@ class ToolRegistry:
             return {
                 "ok": False,
                 "error": _format_validation_error(name, exc, spec.args_model),
+                "error_type": "invalid_arguments",
                 "risk_level": spec.risk_level,
                 "decision": None,
                 "duration_ms": _elapsed_ms(),
@@ -202,6 +297,7 @@ class ToolRegistry:
             return {
                 "ok": False,
                 "error": f"Permission denied for tool '{name}': {perm.reason}",
+                "error_type": "permission_denied",
                 "risk_level": spec.risk_level,
                 "permission_category": spec.permission_category,
                 "decision": perm.decision,
@@ -209,7 +305,12 @@ class ToolRegistry:
             }
 
         try:
-            result = self._run_with_timeout(spec.handler, clean_args, spec.timeout_seconds)
+            result = self._run_with_timeout(
+                spec.handler,
+                clean_args,
+                spec.timeout_seconds,
+                cancel_event=cancel_event,
+            )
             outcome: dict[str, Any] = {
                 "ok": True,
                 "result": result,
@@ -222,11 +323,16 @@ class ToolRegistry:
                 ver = spec.verifier(clean_args, result)
                 outcome["verification"] = ver
                 outcome["verified"] = bool(ver.get("verified", True))
+                if not outcome["verified"]:
+                    outcome["verification_warning"] = str(ver.get("evidence", "Post-action verification failed."))
+            elif isinstance(result, dict) and "verified" in result:
+                outcome["verified"] = bool(result["verified"])
             return outcome
         except Exception as exc:
             return {
                 "ok": False,
                 "error": f"Tool '{name}' failed: {exc}",
+                "error_type": classify_error(exc),
                 "risk_level": spec.risk_level,
                 "permission_category": spec.permission_category,
                 "decision": perm.decision,

@@ -70,6 +70,21 @@ class TaskStore:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_checkpoints (
+                task_id INTEGER PRIMARY KEY,
+                goal TEXT NOT NULL,
+                status TEXT NOT NULL,
+                plan_json TEXT,
+                completed_steps_json TEXT NOT NULL DEFAULT '[]',
+                session_json TEXT NOT NULL DEFAULT '{}',
+                last_error TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+            """
+        )
         self._conn.commit()
 
     def start_task(
@@ -185,6 +200,77 @@ class TaskStore:
             (task_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def save_checkpoint(
+        self,
+        *,
+        task_id: int,
+        goal: str,
+        status: str,
+        plan_json: str | None = None,
+        completed_steps: list[str] | None = None,
+        session_snapshot: dict[str, Any] | None = None,
+        last_error: str = "",
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO task_checkpoints (
+                task_id, goal, status, plan_json, completed_steps_json,
+                session_json, last_error, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                status = excluded.status,
+                plan_json = excluded.plan_json,
+                completed_steps_json = excluded.completed_steps_json,
+                session_json = excluded.session_json,
+                last_error = excluded.last_error,
+                updated_at = excluded.updated_at
+            """,
+            (
+                task_id,
+                goal,
+                status,
+                plan_json,
+                json.dumps(completed_steps or [], ensure_ascii=False),
+                json.dumps(session_snapshot or {}, ensure_ascii=False, default=str),
+                last_error[:600],
+                _utc_now_iso(),
+            ),
+        )
+        self._conn.commit()
+
+    def get_latest_resumable_checkpoint(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            """
+            SELECT task_id, goal, status, plan_json, completed_steps_json,
+                   session_json, last_error, updated_at
+            FROM task_checkpoints
+            WHERE status IN ('cancelled', 'interrupted', 'max_steps', 'failed')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["completed_steps"] = json.loads(d.pop("completed_steps_json") or "[]")
+        d["session_snapshot"] = json.loads(d.pop("session_json") or "{}")
+        return d
+
+    def clear_checkpoint(self, task_id: int) -> None:
+        self._conn.execute("DELETE FROM task_checkpoints WHERE task_id = ?", (task_id,))
+        self._conn.commit()
+
+    def mark_stale_running_interrupted(self) -> int:
+        cur = self._conn.execute(
+            "UPDATE tasks SET status = 'interrupted' WHERE status = 'running'"
+        )
+        self._conn.execute(
+            "UPDATE task_checkpoints SET status = 'interrupted' WHERE status = 'running'"
+        )
+        self._conn.commit()
+        return cur.rowcount
 
     def close(self) -> None:
         self._conn.close()

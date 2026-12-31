@@ -3,15 +3,22 @@ from pydantic import ValidationError
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import get_profile
 from app.llm.prompts import PLANNER_SYSTEM_PROMPT
-from app.llm.schemas import ExecutionPlan
+from app.llm.schemas import ExecutionPlan, PlannerDraft
 
 
 class Planner:
     def __init__(self, client: OllamaClient):
         self.client = client
 
-    def create_plan(self, goal: str) -> ExecutionPlan:
-        """Turn a natural-language goal into a validated ExecutionPlan."""
+    def _parse_plan(self, raw_content: str) -> ExecutionPlan:
+        """Accept either compact PlannerDraft or full ExecutionPlan JSON."""
+        try:
+            return PlannerDraft.model_validate_json(raw_content).to_execution_plan()
+        except ValidationError:
+            return ExecutionPlan.model_validate_json(raw_content)
+
+    def create_plan(self, goal: str, *, model: str | None = None) -> ExecutionPlan:
+        """Turn a natural-language goal into a validated, verifiable ExecutionPlan."""
         profile = get_profile("planning")
         messages = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
@@ -20,9 +27,10 @@ class Planner:
 
         reply = self.client.chat_messages(
             messages,
-            format=ExecutionPlan.model_json_schema(),
+            format=PlannerDraft.model_json_schema(),
             think=profile.think,
             options=profile.to_ollama_options(),
+            model=model,
         )
         raw_content = reply.get("content", "").strip()
 
@@ -30,7 +38,7 @@ class Planner:
             raise ValueError("Planner received an empty response from the model.")
 
         try:
-            return ExecutionPlan.model_validate_json(raw_content)
+            return self._parse_plan(raw_content)
         except ValidationError as exc:
             raise ValueError(
                 f"Model returned invalid ExecutionPlan JSON: {exc}\nRaw output: {raw_content}"
@@ -42,6 +50,7 @@ class Planner:
         *,
         completed_steps: list[str],
         failure_reason: str,
+        model: str | None = None,
     ) -> ExecutionPlan:
         """Revise remaining plan steps cleanly after a recoverable tool failure."""
         profile = get_profile("planning")
@@ -61,11 +70,12 @@ class Planner:
         ]
         reply = self.client.chat_messages(
             messages,
-            format=ExecutionPlan.model_json_schema(),
+            format=PlannerDraft.model_json_schema(),
             think=profile.think,
             options=profile.to_ollama_options(),
+            model=model,
         )
         raw_content = reply.get("content", "").strip()
         if not raw_content:
             raise ValueError("Planner received an empty replan response.")
-        return ExecutionPlan.model_validate_json(raw_content)
+        return self._parse_plan(raw_content)

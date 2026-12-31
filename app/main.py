@@ -17,8 +17,11 @@ from app.computer.handoff import HandoffController
 from app.computer.native import NativeBridge
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
+from app.fs.scope import FileScope
+from app.fs.transactions import TransactionStore
 from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
+from app.llm.router import ModelRouter
 from app.personal_voice.engine import PersonalVoiceEngine, register_personal_voice_tools
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.retrieval import KnowledgeBase, register_rag_tools
@@ -82,6 +85,7 @@ def build_runtime(
     policy_path = Path(env_policy) if env_policy else vault.policy_path
     checker = permissions or PermissionChecker(policy_file=policy_path)
     store = TaskStore(db_path=resolved_db)
+    store.mark_stale_running_interrupted()
     memory = MemoryManager(db_path=resolved_db, memory_dir=resolved_mem_dir)
     personal_voice = PersonalVoiceEngine(
         db_path=vault.personal_voice_db_path,
@@ -92,11 +96,15 @@ def build_runtime(
         embedder=OllamaEmbedder(client=client, model=embed_model),
     )
 
+    file_scope = FileScope.from_env(resolved_workspace)
+    tx_store = TransactionStore(vault.root / "fs_transactions")
+    model_router = ModelRouter(resolved_model, base_url=resolved_url)
+
     native = NativeBridge()
     perception = PerceptionEngine(resolved_workspace, native=native, ollama_client=client)
     desktop_ctrl = DesktopController(native=native)
     browser_ctrl = BrowserController(resolved_workspace, headless=True)
-    fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=[resolved_workspace])
+    fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=file_scope.roots)
     session_state = ComputerSessionState()
     handoff = HandoffController()
 
@@ -105,7 +113,12 @@ def build_runtime(
             on_event(ev)
 
     registry = ToolRegistry()
-    register_filesystem_tools(registry, resolved_workspace)
+    organizer = register_filesystem_tools(
+        registry,
+        resolved_workspace,
+        scope=file_scope,
+        tx_store=tx_store,
+    )
     register_browser_tools(registry)
     register_desktop_tools(registry, resolved_workspace)
     register_computer_tools(
@@ -115,6 +128,7 @@ def build_runtime(
         desktop=desktop_ctrl,
         browser=browser_ctrl,
         fs_index=fs_index,
+        scope=file_scope,
         handoff=handoff,
         on_overlay=_forward_overlay,
     )
@@ -131,7 +145,7 @@ def build_runtime(
     )
     register_skill_tools(registry, skills)
 
-    tool_router = ToolRouter(registry, max_tools=int(os.getenv("RIVO_MAX_ROUTED_TOOLS", "12")))
+    tool_router = ToolRouter(registry, max_tools=int(os.getenv("RIVO_MAX_ROUTED_TOOLS", "14")))
     conversation = ConversationBuffer(max_turns=6)
 
     def _discover_tools(query: str) -> list[dict[str, str]]:
@@ -162,6 +176,7 @@ def build_runtime(
         handoff=handoff,
         perception=perception,
         tool_router=tool_router,
+        model_router=model_router,
         conversation=conversation,
         on_event=on_event,
     )
@@ -173,6 +188,10 @@ def build_runtime(
         "workspace": resolved_workspace,
         "db_path": resolved_db,
         "vault": vault,
+        "file_scope": file_scope,
+        "tx_store": tx_store,
+        "organizer": organizer,
+        "model_router": model_router,
         "skills": skills,
         "personal_voice": personal_voice,
         "client": client,

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
+from app.llm.router import ModelRouter
 from app.llm.schemas import ExecutionPlan
 from app.personal_voice.engine import PersonalVoiceEngine
 from app.security.permissions import PermissionChecker
@@ -43,7 +45,6 @@ class ChatClient(Protocol):
 _MULTI_STEP_HINTS = (
     " and then ",
     " then ",
-    "organize",
     "compare",
     "research",
     "report",
@@ -51,6 +52,11 @@ _MULTI_STEP_HINTS = (
     "step by step",
     "multi-step",
     "first ",
+)
+
+_RESUME_HINTS = re.compile(
+    r"^\s*(?:continue|resume)(?:\s+(?:where\s+(?:you|we)\s+stopped|last\s+task|the\s+task|it|now))?\s*[.!?]*$",
+    re.IGNORECASE,
 )
 
 _SCREEN_CONTROL_TOOLS = frozenset(
@@ -73,26 +79,73 @@ _SCREEN_CONTROL_TOOLS = frozenset(
     }
 )
 
+_DESKTOP_DEICTICS = re.compile(
+    r"\b(?:screen|window|this app|here|button|click|discord|safari|chrome|finder|notes|calculator|handoff|visible)\b",
+    re.IGNORECASE,
+)
+
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
 
-# Hard per-turn cap for read/memory/status tools so small local models cannot spiral
-# into repetitive hallucinated queries with slightly varied arguments.
 _READ_TOOL_PER_TURN_CAP: dict[str, int] = {
     "recall_memory": 2,
     "check_computer_permissions": 2,
     "get_active_window": 3,
     "list_windows": 2,
     "list_applications": 2,
+    "search_files": 2,
 }
 
 
 def _needs_planning(goal: str) -> bool:
-    """Skip the separate Planner LLM call on short/direct requests to cut latency."""
+    """Use structured LLM planning for genuine multi-step tasks; skip redundant calls on single deterministic workflows."""
     lowered = f" {goal.strip().lower()} "
+    # Deterministic folder organization already has plan_directory_organization -> execute_directory_organization
+    if any(w in lowered for w in (" organize ", " organizing ", " sort ", " sorting ")) and any(
+        w in lowered for w in (" download", " folder", " directory", " desktop", " documents", " fixture")
+    ):
+        return False
     if len(goal.split()) >= 18:
         return True
     return any(hint in lowered for hint in _MULTI_STEP_HINTS)
+
+
+def _recovery_hint_for_error(error_type: str, tool_name: str, error_text: str) -> str:
+    """Generate cause-specific recovery instructions instead of one generic hint."""
+    if error_type == "os_permission_required":
+        return (
+            "A macOS Privacy & Security permission is missing for Rivo (NOT the target app). "
+            "Do NOT retry this tool; clearly report the exact macOS System Settings pane needed for Rivo."
+        )
+    if error_type == "not_found":
+        return (
+            f"Target was not found in '{tool_name}'. Search with search_files or inspect_directory "
+            "(check workspace, Downloads, Desktop, or Documents), or report honestly if it does not exist."
+        )
+    if error_type == "scope_denied":
+        return (
+            "That path is outside authorized folders or is a protected sensitive location. "
+            "Do NOT bypass it; explain the authorized folders (workspace, Downloads, Desktop, Documents) clearly."
+        )
+    if error_type == "already_exists":
+        return (
+            "Target already exists — never overwrite silently. Choose a non-colliding filename or report the conflict."
+        )
+    if error_type == "invalid_arguments":
+        return "Correct the exact required parameter names/types listed in the error before retrying once."
+    if error_type == "ui_not_found":
+        return (
+            "UI element was not found. Refresh perception with capture_screen or inspect_accessibility_tree "
+            "before trying an alternative target."
+        )
+    if error_type == "timeout":
+        return "The operation timed out. Inspect current state before retrying once or report the timeout."
+    if error_type == "permission_denied":
+        return "Action was denied by user or security policy. Respect the denial and summarize clearly."
+    return (
+        f"Inspect the error from '{tool_name}' carefully ({error_text[:100]}). "
+        "Change strategy rather than repeating the same call, and never claim an action succeeded without evidence."
+    )
 
 
 def detect_ping_pong_cycle(recent_signatures: list[str]) -> int | None:
@@ -113,10 +166,7 @@ def extract_plain_text_tool_calls(
     content: str,
     allowed_tools: set[str],
 ) -> list[dict[str, Any]]:
-    """Rescue leaked JSON or `<tool_call>{...}</tool_call>` payloads emitted in plain assistant text.
-
-    Only promotes calls targeting an actually registered tool name with a valid JSON dict body.
-    """
+    """Rescue leaked JSON or `<tool_call>{...}</tool_call>` payloads emitted in plain assistant text."""
     text = (content or "").strip()
     if not text or "{" not in text or '"name"' not in text:
         return []
@@ -153,7 +203,7 @@ def extract_plain_text_tool_calls(
 
 
 class Orchestrator:
-    """Runs plan-then-execute with single-system folding, taint/fencing, verification & recovery."""
+    """Autonomous OBSERVE->UNDERSTAND->PLAN->EXECUTE->VERIFY->RECOVER execution engine."""
 
     def __init__(
         self,
@@ -172,6 +222,7 @@ class Orchestrator:
         handoff: HandoffController | None = None,
         perception: PerceptionEngine | None = None,
         tool_router: ToolRouter | None = None,
+        model_router: ModelRouter | None = None,
         conversation: ConversationBuffer | None = None,
         on_event: EventCallback | None = None,
         max_steps: int | None = None,
@@ -190,13 +241,14 @@ class Orchestrator:
         self.session_state = session_state or ComputerSessionState()
         self.handoff = handoff
         self.perception = perception
-        self.tool_router = tool_router or ToolRouter(registry, max_tools=12)
+        self.tool_router = tool_router or ToolRouter(registry, max_tools=14)
+        self.model_router = model_router
         self.conversation = conversation or ConversationBuffer(max_turns=6)
         self.on_event = on_event
         self.max_steps = (
             max_steps
             if max_steps is not None
-            else int(os.getenv("RIVO_MAX_STEPS", "12"))
+            else int(os.getenv("RIVO_MAX_STEPS", "14"))
         )
         self.adaptive_think = (
             adaptive_think
@@ -204,6 +256,13 @@ class Orchestrator:
             else os.getenv("RIVO_ADAPTIVE_THINK", "0").strip() == "1"
         )
         self.last_run_metrics: dict[str, Any] = {}
+        self._cancel_event = threading.Event()
+
+    def cancel_current_task(self, reason: str = "Cancelled by user") -> None:
+        """Immediately signal cancellation to in-flight tools and the active agent loop."""
+        self._cancel_event.set()
+        if self.handoff is not None:
+            self.handoff.cancel(reason)
 
     def reset_conversation(self) -> None:
         """Clear multi-turn conversation buffer and temporary session state."""
@@ -217,57 +276,128 @@ class Orchestrator:
     def _format_plan(self, plan: ExecutionPlan) -> str:
         lines = [f"Goal: {plan.goal}"]
         for step in plan.steps:
+            status_tag = f" ({step.status})" if step.status != "pending" else ""
             if step.tool == "none":
-                lines.append(f"  {step.step_number}. (direct response) {step.action}")
+                lines.append(f"  {step.step_number}. (direct response){status_tag} {step.action}")
             else:
                 flag = " [APPROVAL]" if step.requires_approval else ""
-                lines.append(f"  {step.step_number}. [{step.tool}]{flag} {step.action}")
+                req = f":{step.required_tool}" if step.required_tool else ""
+                lines.append(f"  {step.step_number}. [{step.tool}{req}]{flag}{status_tag} {step.action}")
         return "\n".join(lines)
+
+    def _select_model(self, role: str, *, goal: str, tools_attached: bool) -> str | None:
+        if self.model_router is None or not isinstance(self.client, OllamaClient):
+            return None
+        choice = self.model_router.select(role, goal=goal, tools_attached=tools_attached)  # type: ignore[arg-type]
+        return choice.model
 
     def _call_model(
         self,
         messages: list[dict[str, Any]],
         *,
-        tools: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
         profile_name: ProfileName,
+        goal: str = "",
+        stream_tokens: bool = False,
     ) -> dict[str, Any]:
         profile = get_profile(profile_name, adaptive_think=self.adaptive_think)
         if isinstance(self.client, OllamaClient):
+            has_tools = bool(tools)
+            role = "recovery" if profile_name == "recovery" else (
+                self.model_router.classify_goal_role(goal, has_tools=has_tools)
+                if self.model_router is not None
+                else "tool_call"
+            )
+            chosen_model = self._select_model(role, goal=goal, tools_attached=has_tools)
+            token_cb = (
+                (lambda chunk: self._emit({"type": "token", "text": chunk}))
+                if stream_tokens and self.on_event is not None
+                else None
+            )
             return self.client.chat_messages(
                 messages,
-                tools=tools,
+                tools=tools if tools else None,
                 think=profile.think,
                 options=profile.to_ollama_options(),
+                model=chosen_model,
+                on_token=token_cb,
             )
         return self.client.chat_messages(
             messages,
-            tools=tools,
+            tools=tools or [],
             think=profile.think,
         )
 
+    def resume_last_task(self) -> str:
+        """Resume the most recent cancelled/interrupted/max_steps task from its SQLite checkpoint."""
+        if self.store is None:
+            return "No task store attached — cannot resume a previous task."
+        cp = self.store.get_latest_resumable_checkpoint()
+        if cp is None:
+            return "There is no interrupted or paused task to resume."
+        self.session_state.restore_snapshot(cp.get("session_snapshot") or {})
+        prior_done = cp.get("completed_steps") or []
+        prior_err = cp.get("last_error") or ""
+        resume_prompt = (
+            f"Resume this interrupted task from where it stopped: {cp['goal']}\n"
+            f"Already completed steps: {', '.join(prior_done) if prior_done else 'none'}.\n"
+            + (f"Previous blocker/error: {prior_err}\n" if prior_err else "")
+            + "Continue cleanly without repeating already completed destructive actions."
+        )
+        self.store.clear_checkpoint(int(cp["task_id"]))
+        return self.run(resume_prompt)
+
     def run(self, goal: str) -> str:
-        """Execute a task with dynamic tool routing, single-system folding, taint fencing, and recovery."""
+        """Execute a task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
+        if _RESUME_HINTS.match(goal) and self.store is not None:
+            cp = self.store.get_latest_resumable_checkpoint()
+            if cp is not None:
+                return self.resume_last_task()
+
+        self._cancel_event.clear()
         started = time.perf_counter()
 
         def _elapsed_ms() -> int:
             return int((time.perf_counter() - started) * 1000)
 
+        # 1. Dynamic intent-based tool routing FIRST so we know whether screen perception is needed
+        all_registered = set(self.registry.list_tools())
+        total_tools = len(all_registered)
+        extra_tools: set[str] = set()
         plan: ExecutionPlan | None = None
         plan_json: str | None = None
         plan_categories: list[str] = []
+
         if self.planner is not None and _needs_planning(goal):
             try:
-                plan = self.planner.create_plan(goal)
+                plan_model = self._select_model("planning", goal=goal, tools_attached=False)
+                plan = (
+                    self.planner.create_plan(goal, model=plan_model)
+                    if plan_model is not None
+                    else self.planner.create_plan(goal)
+                )
                 plan_json = plan.model_dump_json()
                 plan_categories = [s.tool for s in plan.steps if s.tool != "none"]
+                for s in plan.steps:
+                    if s.required_tool and s.required_tool in all_registered:
+                        extra_tools.add(s.required_tool)
                 formatted_plan = self._format_plan(plan)
                 self._emit({"type": "plan", "plan": formatted_plan})
+                self._emit({"type": "plan_progress", **plan.progress_dict()})
                 print("\n[PLAN]")
                 print(formatted_plan)
                 print()
             except Exception as exc:
                 self._emit({"type": "plan_error", "error": str(exc)})
                 print(f"[PLAN] Skipped planning due to error: {exc}\n")
+
+        routed_names = self.tool_router.route(
+            goal,
+            session_state=self.session_state,
+            plan_categories=plan_categories,
+            extra_tools=extra_tools,
+        )
+        tools = self.registry.to_ollama_tools(routed_names)
 
         task_id: int | None = None
         if self.store is not None:
@@ -280,9 +410,18 @@ class Orchestrator:
         if self.handoff is not None:
             self.handoff.begin_agent_control(goal)
 
-        # Capture fast (<20ms) live screen awareness so voice references ("here", "this app") work immediately
+        # 2. Conditional live desktop observation: ONLY observe active window when desktop tools
+        #    are actually routed or the prompt references the screen/window (prevents 4B models
+        #    from trying to click Finder on pure filesystem tasks and cuts latency!).
         live_screen_line = ""
-        if self.perception is not None:
+        needs_screen_obs = bool(
+            self.perception is not None
+            and (
+                (set(routed_names) & _SCREEN_CONTROL_TOOLS)
+                or _DESKTOP_DEICTICS.search(goal)
+            )
+        )
+        if needs_screen_obs and self.perception is not None:
             try:
                 front = self.perception.get_active_window()
                 behind = front.get("target_app_behind_rivo")
@@ -309,8 +448,7 @@ class Orchestrator:
             except Exception:
                 pass
 
-        # Single-System-Message Folding: Qwen 3.5 chat templates degrade when multiple
-        # `role: "system"` messages appear after index 0, so merge all system context into messages[0].
+        # 3. Single-System-Message Folding (optimal for Qwen 3.5 chat templates)
         system_sections: list[str] = [self.system_prompt]
         if self.personal_voice is not None:
             voice_ctx = self.personal_voice.format_style_context(goal)
@@ -331,7 +469,7 @@ class Orchestrator:
             system_sections.append(session_ctx)
         if plan is not None and any(step.tool != "none" for step in plan.steps):
             system_sections.append(
-                "EXECUTION PLAN (follow as a guide, adjusting if tool outputs show something different):\n"
+                "EXECUTION PLAN (follow step by step, verifying each step and adjusting if outputs differ):\n"
                 f"{self._format_plan(plan)}"
             )
 
@@ -339,38 +477,42 @@ class Orchestrator:
             {"role": "system", "content": "\n\n".join(system_sections)},
         ]
 
-        # Inject bounded multi-turn history for natural follow-up instructions
         prior_msgs = self.conversation.to_messages()
         if prior_msgs:
             messages.extend(prior_msgs)
-
         messages.append({"role": "user", "content": goal})
-
-        # Dynamic intent-based tool routing (cuts 55+ schemas to ~8-12 relevant schemas)
-        all_registered = set(self.registry.list_tools())
-        total_tools = len(all_registered)
-        extra_tools: set[str] = set()
-        routed_names = self.tool_router.route(
-            goal,
-            session_state=self.session_state,
-            plan_categories=plan_categories,
-            extra_tools=extra_tools,
-        )
-        tools = self.registry.to_ollama_tools(routed_names)
 
         last_blocked_signature: str | None = None
         last_call_signature: str | None = None
         same_call_streak = 0
+        consecutive_loop_blocks = 0
         recent_signatures: deque[str] = deque(maxlen=12)
         tool_name_counts: dict[str, int] = {}
         turn_tainted = False
         steps_used = 0
         replanned = False
         in_recovery = False
+        recovery_attempts = 0
+        verified_actions = 0
+        failed_actions = 0
+        last_error_text = ""
         completed_summaries: list[str] = []
         total_prompt_tokens = 0
         total_eval_tokens = 0
         last_tps = 0.0
+
+        def _persist_checkpoint(status: str) -> None:
+            if self.store is None or task_id is None:
+                return
+            self.store.save_checkpoint(
+                task_id=task_id,
+                goal=goal,
+                status=status,
+                plan_json=plan.model_dump_json() if plan is not None else plan_json,
+                completed_steps=completed_summaries,
+                session_snapshot=self.session_state.summary(),
+                last_error=last_error_text,
+            )
 
         def _drain_live_redirects() -> None:
             nonlocal routed_names, tools
@@ -381,13 +523,7 @@ class Orchestrator:
                 return
             for instr in redirects:
                 self._emit({"type": "redirect", "instruction": instr})
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": f"[LIVE VOICE REDIRECT]: {instr}",
-                    }
-                )
-                # Expand routed tools immediately for the redirected instruction
+                messages.append({"role": "user", "content": f"[LIVE VOICE REDIRECT]: {instr}"})
                 new_routed = self.tool_router.route(
                     instr,
                     session_state=self.session_state,
@@ -397,10 +533,13 @@ class Orchestrator:
                 tools = self.registry.to_ollama_tools(routed_names)
 
         def _check_handoff_or_cancelled() -> str | None:
-            if self.handoff is None:
-                return None
-            if not self.handoff.wait_if_paused():
-                cancel_msg = "Stopped — you have full control."
+            cancelled_now = self._cancel_event.is_set()
+            if self.handoff is not None and not cancelled_now:
+                if not self.handoff.wait_if_paused():
+                    cancelled_now = True
+            if cancelled_now:
+                cancel_msg = "Stopped — you have full control. Say 'continue' anytime to resume from checkpoint."
+                _persist_checkpoint("cancelled")
                 if self.store is not None and task_id is not None:
                     self.store.finish_task(
                         task_id=task_id,
@@ -418,6 +557,73 @@ class Orchestrator:
             _drain_live_redirects()
             return None
 
+        def _finalize_answer(answer: str, *, status: str = "completed") -> str:
+            elapsed = _elapsed_ms()
+            self.last_run_metrics = {
+                "prompt_tokens": total_prompt_tokens,
+                "eval_tokens": total_eval_tokens,
+                "tokens_per_sec": last_tps,
+                "tools_routed": len(routed_names),
+                "tools_total": total_tools,
+                "steps": steps_used,
+                "duration_ms": elapsed,
+                "turn_tainted": turn_tainted,
+                "verified_actions": verified_actions,
+                "failed_actions": failed_actions,
+                "recovery_attempts": recovery_attempts,
+                "model": self.model_router.last_choice.model if self.model_router else self.client.model,
+            }
+            self.conversation.add_turn(
+                goal,
+                answer,
+                tools_summary=", ".join(completed_summaries[-6:]),
+            )
+            if self.personal_voice is not None:
+                try:
+                    self.personal_voice.record_live_interaction(goal, answer)
+                except Exception:
+                    pass
+            if self.store is not None and task_id is not None:
+                self.store.finish_task(
+                    task_id=task_id,
+                    status=status,
+                    final_answer=self.redactor.redact_text(answer),
+                    total_steps=steps_used,
+                    duration_ms=elapsed,
+                    prompt_tokens=total_prompt_tokens,
+                    eval_tokens=total_eval_tokens,
+                    tools_routed=len(routed_names),
+                    tools_total=total_tools,
+                )
+                if status == "completed":
+                    self.store.clear_checkpoint(task_id)
+                else:
+                    _persist_checkpoint(status)
+            self._emit(
+                {
+                    "type": "verification",
+                    "verified_actions": verified_actions,
+                    "failed_actions": failed_actions,
+                    "recovery_attempts": recovery_attempts,
+                    "all_verified": failed_actions == 0,
+                }
+            )
+            self._emit({"type": "metrics", **self.last_run_metrics})
+            self._emit({"type": "answer", "content": answer, "steps": steps_used})
+            return answer
+
+        def _advance_plan_progress(tool_ok: bool, verified: bool) -> None:
+            if plan is None:
+                return
+            nxt = plan.next_pending_step()
+            if nxt is None:
+                return
+            if tool_ok:
+                nxt.status = "verified" if verified else "completed"
+            else:
+                nxt.status = "failed"
+            self._emit({"type": "plan_progress", **plan.progress_dict()})
+
         try:
             for step in range(1, self.max_steps + 1):
                 cancelled = _check_handoff_or_cancelled()
@@ -426,7 +632,12 @@ class Orchestrator:
 
                 steps_used = step
                 profile_name: ProfileName = "recovery" if in_recovery else "tool_call"
-                reply = self._call_model(messages, tools=tools, profile_name=profile_name)
+                reply = self._call_model(
+                    messages,
+                    tools=tools,
+                    profile_name=profile_name,
+                    goal=goal,
+                )
 
                 if isinstance(self.client, OllamaClient) and self.client.last_metrics is not None:
                     m = self.client.last_metrics
@@ -437,7 +648,6 @@ class Orchestrator:
 
                 tool_calls = reply.get("tool_calls") or []
                 if not tool_calls:
-                    # Plain-text tool-call repair promoter for local 4B models that leak raw JSON
                     promoted = extract_plain_text_tool_calls(
                         str(reply.get("content") or ""),
                         all_registered,
@@ -450,45 +660,31 @@ class Orchestrator:
                 in_recovery = False
 
                 if not tool_calls:
-                    answer = reply.get("content", "").strip()
-                    elapsed = _elapsed_ms()
-                    self.last_run_metrics = {
-                        "prompt_tokens": total_prompt_tokens,
-                        "eval_tokens": total_eval_tokens,
-                        "tokens_per_sec": last_tps,
-                        "tools_routed": len(routed_names),
-                        "tools_total": total_tools,
-                        "steps": steps_used,
-                        "duration_ms": elapsed,
-                        "turn_tainted": turn_tainted,
-                    }
-                    self.conversation.add_turn(
-                        goal,
-                        answer,
-                        tools_summary=", ".join(completed_summaries[-6:]),
-                    )
-                    if self.personal_voice is not None:
-                        try:
-                            self.personal_voice.record_live_interaction(goal, answer)
-                        except Exception:
-                            pass
-                    if self.store is not None and task_id is not None:
-                        self.store.finish_task(
-                            task_id=task_id,
-                            status="completed",
-                            final_answer=self.redactor.redact_text(answer),
-                            total_steps=steps_used,
-                            duration_ms=elapsed,
-                            prompt_tokens=total_prompt_tokens,
-                            eval_tokens=total_eval_tokens,
-                            tools_routed=len(routed_names),
-                            tools_total=total_tools,
-                        )
-                    self._emit({"type": "metrics", **self.last_run_metrics})
-                    self._emit({"type": "answer", "content": answer, "steps": steps_used})
-                    return answer
+                    answer = str(reply.get("content") or "").strip()
+                    return _finalize_answer(answer, status="completed")
 
-                for call in tool_calls:
+                # Prepare batch; execute independent safe read-only calls concurrently!
+                batch_names = [c["function"]["name"] for c in tool_calls]
+                run_parallel = (
+                    len(tool_calls) > 1
+                    and self.registry.can_run_parallel(batch_names)
+                    and len(set(batch_names)) == len(batch_names)
+                )
+                parallel_outcomes: list[dict[str, Any]] | None = None
+                if run_parallel:
+                    batch_args = [(c["function"]["name"], c["function"].get("arguments", {}) or {}) for c in tool_calls]
+                    for n_i, a_i in batch_args:
+                        safe_a = self.redactor.redact_value(a_i)
+                        self._emit({"type": "tool_call", "step": step, "tool": n_i, "args": safe_a})
+                        print(f"[Step {step}] Tool call (parallel): {n_i}({safe_a})")
+                    parallel_outcomes = self.registry.execute_batch(
+                        batch_args,
+                        self.permissions,
+                        turn_tainted=turn_tainted,
+                        cancel_event=self._cancel_event,
+                    )
+
+                for idx, call in enumerate(tool_calls):
                     cancelled = _check_handoff_or_cancelled()
                     if cancelled is not None:
                         return cancelled
@@ -516,16 +712,34 @@ class Orchestrator:
                     )
 
                     outcome: dict[str, Any]
-                    if (
+                    if parallel_outcomes is not None:
+                        tool_name_counts[name] = tool_name_counts.get(name, 0) + 1
+                        outcome = parallel_outcomes[idx]
+                        self.session_state.record_tool_outcome(name, raw_args, outcome)
+                        if outcome.get("ok"):
+                            consecutive_loop_blocks = 0
+                            if outcome.get("verified"):
+                                verified_actions += 1
+                            ver_tag = " [verified]" if outcome.get("verified") else ""
+                            completed_summaries.append(f"{name}{ver_tag}")
+                            _advance_plan_progress(True, bool(outcome.get("verified")))
+                        else:
+                            failed_actions += 1
+                            in_recovery = True
+                            recovery_attempts += 1
+                            last_error_text = str(outcome.get("error", ""))
+                            _advance_plan_progress(False, False)
+                        redacted_outcome = self.redactor.redact_value(outcome)
+                        self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": redacted_outcome})
+                    elif (
                         signature == last_blocked_signature
                         or same_call_streak >= 3
                         or ping_pong_period is not None
                         or per_tool_cap_exceeded
                     ):
+                        consecutive_loop_blocks += 1
                         if per_tool_cap_exceeded:
-                            reason_detail = (
-                                f"Tool '{name}' was already called {read_cap} times in this turn."
-                            )
+                            reason_detail = f"Tool '{name}' was already called {read_cap} times in this turn."
                         elif ping_pong_period is not None:
                             reason_detail = f"Ping-pong oscillation cycle (period {ping_pong_period}) detected."
                         else:
@@ -536,6 +750,7 @@ class Orchestrator:
                                 f"{reason_detail} Stop calling '{name}' and reply directly to the user "
                                 "with the information you already have, or ask clearly for the next instruction."
                             ),
+                            "error_type": "loop_blocked",
                             "risk_level": None,
                             "decision": "loop_guard_blocked",
                             "duration_ms": 0,
@@ -545,17 +760,20 @@ class Orchestrator:
                         self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": outcome})
                         print(f"[Step {step}] Loop guard blocked: {name}({safe_args_for_ui}) -> {reason_detail}")
                     else:
+                        consecutive_loop_blocks = 0
                         tool_name_counts[name] = tool_name_counts.get(name, 0) + 1
                         if self.handoff is not None and name in _SCREEN_CONTROL_TOOLS:
                             self.handoff.activate_screen_control(f"Running {name.replace('_', ' ')}")
                         safe_args_for_ui = self.redactor.redact_value(raw_args)
                         self._emit({"type": "tool_call", "step": step, "tool": name, "args": safe_args_for_ui})
                         print(f"[Step {step}] Tool call: {name}({safe_args_for_ui})")
+
                         outcome = self.registry.execute(
                             name,
                             raw_args,
                             self.permissions,
                             turn_tainted=turn_tainted,
+                            cancel_event=self._cancel_event,
                         )
                         status = "OK" if outcome.get("ok") else "ERROR"
                         self.session_state.record_tool_outcome(name, raw_args, outcome)
@@ -563,7 +781,6 @@ class Orchestrator:
                         if is_web_taint_source_tool(name) and outcome.get("ok"):
                             turn_tainted = True
 
-                        # Stage-1 loop warning on 2nd consecutive identical call before hard-blocking on 3rd
                         if same_call_streak == 2 and outcome.get("ok"):
                             outcome = {
                                 **outcome,
@@ -573,7 +790,6 @@ class Orchestrator:
                                 ),
                             }
 
-                        # Dynamic tool expansion when discover_tools returns new matching tools
                         if name == "discover_tools" and outcome.get("ok"):
                             discovered = outcome.get("result") or []
                             if isinstance(discovered, list):
@@ -590,18 +806,30 @@ class Orchestrator:
                                 tools = self.registry.to_ollama_tools(routed_names)
 
                         if outcome.get("ok"):
+                            if outcome.get("verified"):
+                                verified_actions += 1
                             ver_tag = " [verified]" if outcome.get("verified") else ""
                             completed_summaries.append(f"{name}{ver_tag}")
+                            _advance_plan_progress(True, bool(outcome.get("verified")))
                         else:
+                            failed_actions += 1
                             in_recovery = True
-                            outcome = {
-                                **outcome,
-                                "recovery_hint": (
-                                    "Inspect the error carefully. If a macOS permission is missing, "
-                                    "report the exact System Settings permission needed; if a UI element "
-                                    "changed, re-observe before retrying; never claim the action succeeded."
-                                ),
-                            }
+                            recovery_attempts += 1
+                            err_type = str(outcome.get("error_type") or "tool_error")
+                            last_error_text = str(outcome.get("error", ""))
+                            hint = _recovery_hint_for_error(err_type, name, last_error_text)
+                            outcome = {**outcome, "recovery_hint": hint}
+                            self._emit(
+                                {
+                                    "type": "recovery",
+                                    "step": step,
+                                    "tool": name,
+                                    "error_type": err_type,
+                                    "attempt": recovery_attempts,
+                                    "hint": hint,
+                                }
+                            )
+                            _advance_plan_progress(False, False)
 
                         redacted_outcome = self.redactor.redact_value(outcome)
                         self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": redacted_outcome})
@@ -630,32 +858,66 @@ class Orchestrator:
 
                     compact_payload = compact_tool_outcome(redacted_for_log)
                     fenced_payload = fence_tool_output_for_model(name, compact_payload)
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "content": fenced_payload,
-                        }
-                    )
+                    messages.append({"role": "tool", "content": fenced_payload})
 
-                    # Trigger targeted dynamic replanning once on recoverable multi-step failure.
-                    # Sent as a `user` runtime update (not a mid-conversation `system` message!).
+                    # Save resumable checkpoint after each tool step
+                    _persist_checkpoint("running")
+
+                    # Hard loop-guard breaker: if the model repeatedly ignores loop-guard blocks,
+                    # stop calling tools and synthesize an honest final answer immediately!
+                    if consecutive_loop_blocks >= 2:
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[LOOP BREAKER]: Stop calling tools. Summarize concisely what actually "
+                                    "succeeded, what failed or was blocked, and what is needed next."
+                                ),
+                            }
+                        )
+                        synth = self._call_model(
+                            messages,
+                            tools=None,
+                            profile_name="conversational",
+                            goal=goal,
+                            stream_tokens=True,
+                        )
+                        ans = str(synth.get("content") or "").strip() or (
+                            "Stopped because the same tool call kept repeating. Check the step log for details."
+                        )
+                        return _finalize_answer(ans, status="completed")
+
+                    # Dynamic replanning once on recoverable multi-step failure
                     if (
                         not outcome.get("ok")
                         and plan is not None
                         and self.planner is not None
                         and not replanned
                         and outcome.get("decision") not in {"policy_blocked", "user_denied", "loop_guard_blocked"}
+                        and outcome.get("error_type") not in {"os_permission_required", "scope_denied", "permission_denied"}
                         and "permission" not in str(outcome.get("error", "")).lower()
                     ):
                         replanned = True
                         try:
-                            revised = self.planner.replan(
-                                goal,
-                                completed_steps=completed_summaries,
-                                failure_reason=str(outcome.get("error", "")),
+                            replan_model = self._select_model("recovery", goal=goal, tools_attached=False)
+                            revised = (
+                                self.planner.replan(
+                                    goal,
+                                    completed_steps=completed_summaries,
+                                    failure_reason=str(outcome.get("error", "")),
+                                    model=replan_model,
+                                )
+                                if replan_model is not None
+                                else self.planner.replan(
+                                    goal,
+                                    completed_steps=completed_summaries,
+                                    failure_reason=str(outcome.get("error", "")),
+                                )
                             )
+                            plan = revised
                             formatted_replan = self._format_plan(revised)
                             self._emit({"type": "plan", "plan": f"[REVISED]\n{formatted_replan}"})
+                            self._emit({"type": "plan_progress", **revised.progress_dict()})
                             messages.append(
                                 {
                                     "role": "user",
@@ -667,25 +929,13 @@ class Orchestrator:
 
             stop_msg = (
                 f"Stopped after {self.max_steps} steps before finishing. "
-                "Check the step log above for what completed."
+                "Check the step log above for what completed, or say 'continue' to resume."
             )
-            elapsed = _elapsed_ms()
-            if self.store is not None and task_id is not None:
-                self.store.finish_task(
-                    task_id=task_id,
-                    status="max_steps",
-                    final_answer=stop_msg,
-                    total_steps=steps_used,
-                    duration_ms=elapsed,
-                    prompt_tokens=total_prompt_tokens,
-                    eval_tokens=total_eval_tokens,
-                    tools_routed=len(routed_names),
-                    tools_total=total_tools,
-                )
-            self._emit({"type": "answer", "content": stop_msg, "steps": steps_used})
-            return stop_msg
+            return _finalize_answer(stop_msg, status="max_steps")
 
         except Exception as exc:
+            last_error_text = str(exc)
+            _persist_checkpoint("failed")
             if self.store is not None and task_id is not None:
                 self.store.finish_task(
                     task_id=task_id,

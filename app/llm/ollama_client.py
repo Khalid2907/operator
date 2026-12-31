@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import requests
@@ -106,14 +107,21 @@ class OllamaClient:
         format: str | dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
         options: dict[str, Any] | None = None,
+        model: str | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Send a full message history (system/user/assistant/tool) to Ollama with metrics."""
+        """Send a full message history (system/user/assistant/tool) to Ollama with metrics.
+
+        Supports optional per-call model override (for ModelRouter) and incremental token
+        streaming when `on_token` is provided and no JSON-schema `format` constraint is active.
+        """
         url = f"{self.base_url}/api/chat"
+        use_stream = on_token is not None and format is None
 
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": messages,
-            "stream": False,
+            "stream": use_stream,
             "keep_alive": self.keep_alive,
         }
         if think is not None:
@@ -129,25 +137,58 @@ class OllamaClient:
 
         started = time.perf_counter()
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 response = requests.post(
                     url,
                     json=payload,
                     timeout=self.timeout,
+                    stream=use_stream,
                 )
-                # Self-heal rare 4B XML tool-call syntax glitches from Ollama server-side parser
-                if response.status_code == 500 and attempt == 0 and "xml syntax error" in response.text.lower():
+                # Self-heal transient Ollama 500 tool/XML/JSON parser glitches from local 4B models
+                if response.status_code >= 500 and attempt < 2:
                     opts = dict(payload.get("options") or {})
                     opts["repeat_penalty"] = 1.0
-                    opts["temperature"] = min(0.5, float(opts.get("temperature", 0.1)) + 0.15)
+                    opts["temperature"] = round(min(0.6, float(opts.get("temperature", 0.1)) + 0.15 * (attempt + 1)), 2)
                     payload["options"] = opts
+                    time.sleep(0.25)
                     continue
                 response.raise_for_status()
-                data = response.json()
+
+                if not use_stream:
+                    data = response.json()
+                    total_ms = int((time.perf_counter() - started) * 1000)
+                    self._record_metrics(data, total_ms)
+                    return sanitize_ollama_message(data["message"])
+
+                # Streaming NDJSON assembly (collects text chunks + any streamed tool_calls)
+                content_parts: list[str] = []
+                tool_calls: list[dict[str, Any]] = []
+                final_meta: dict[str, Any] = {}
+                for raw_line in response.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    chunk = json.loads(raw_line)
+                    msg = chunk.get("message") or {}
+                    piece = msg.get("content") or ""
+                    if piece:
+                        content_parts.append(piece)
+                        if on_token is not None:
+                            try:
+                                on_token(piece)
+                            except Exception:
+                                pass
+                    if msg.get("tool_calls"):
+                        tool_calls.extend(msg["tool_calls"])
+                    if chunk.get("done"):
+                        final_meta = chunk
                 total_ms = int((time.perf_counter() - started) * 1000)
-                self._record_metrics(data, total_ms)
-                return sanitize_ollama_message(data["message"])
+                if final_meta:
+                    self._record_metrics(final_meta, total_ms)
+                assembled: dict[str, Any] = {"role": "assistant", "content": "".join(content_parts)}
+                if tool_calls:
+                    assembled["tool_calls"] = tool_calls
+                return sanitize_ollama_message(assembled)
             except (requests.ConnectionError, requests.Timeout) as exc:
                 last_exc = exc
                 if attempt == 0:
