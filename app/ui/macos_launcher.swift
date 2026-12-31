@@ -15,9 +15,13 @@ let pythonPath = projectDir + "/.venv/bin/python"
 let speechBin = macosDir.appendingPathComponent("rivo-speech").path
 let computerBin = macosDir.appendingPathComponent("rivo-computer").path
 
+// Forward explicit mode flags (--background, --hud, --ui), ignoring macOS Finder `-psn_*` args.
+let forwarded = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+let appArgs = forwarded.isEmpty ? ["--ui"] : forwarded
+
 let proc = Process()
 proc.executableURL = URL(fileURLWithPath: pythonPath)
-proc.arguments = ["-m", "app.main", "--ui"]
+proc.arguments = ["-m", "app.main"] + appArgs
 proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
 
 var env = ProcessInfo.processInfo.environment

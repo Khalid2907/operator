@@ -2,12 +2,20 @@ import AVFoundation
 import Foundation
 import Speech
 
-// Rivo v2.0 — Native macOS Speech Helper
+// Rivo v2.1 — Native macOS Speech & Always-On Wake-Word Helper
+// Commands:
+//   rivo-speech status [--locale en-US]
+//   rivo-speech listen [--locale en-US] [--silence 1.6] [--max-seconds 25] [--on-device-only]
+//   rivo-speech wake   [--locale en-US] [--phrases "hey rivo,rivo,..."] [--on-device-only]
+//
 // Emits newline-delimited JSON events over stdout:
 //   {"type":"ready","locale":"en-US","on_device":true}
 //   {"type":"level","rms":0.34}
 //   {"type":"partial","text":"..."}
 //   {"type":"final","text":"..."}
+//   {"type":"wake_ready","locale":"en-US","on_device":true}
+//   {"type":"wake","text":"Hey Rivo open Calculator"}
+//   {"type":"wake_paused"} / {"type":"wake_resumed"}
 //   {"type":"error","code":"...","message":"..."}
 
 func emit(_ obj: [String: Any]) {
@@ -43,6 +51,126 @@ func parseFlag(_ args: [String], _ flag: String, defaultValue: String) -> String
     return args[idx + 1]
 }
 
+func computeBufferRMS(_ buffer: AVAudioPCMBuffer) -> Double {
+    guard let channelData = buffer.floatChannelData?[0] else { return 0.0 }
+    let frameCount = Int(buffer.frameLength)
+    if frameCount == 0 { return 0.0 }
+    var sum: Double = 0.0
+    for i in 0..<frameCount {
+        let sample = Double(channelData[i])
+        sum += sample * sample
+    }
+    return sqrt(sum / Double(frameCount))
+}
+
+func copyPCMBuffer(_ src: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    guard let dst = AVAudioPCMBuffer(pcmFormat: src.format, frameCapacity: src.frameLength) else {
+        return nil
+    }
+    dst.frameLength = src.frameLength
+    let channels = Int(src.format.channelCount)
+    if let sData = src.floatChannelData, let dData = dst.floatChannelData {
+        let byteCount = Int(src.frameLength) * MemoryLayout<Float>.size
+        for ch in 0..<channels {
+            memcpy(dData[ch], sData[ch], byteCount)
+        }
+        return dst
+    }
+    return nil
+}
+
+func ensurePermissionsAndRecognizer(locale: Locale, onDeviceOnly: Bool) -> (SFSpeechRecognizer, Bool) {
+    let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+    if micStatus == .denied || micStatus == .restricted {
+        emit([
+            "type": "error",
+            "code": "mic_denied",
+            "message": "Microphone access denied. Enable Rivo in System Settings > Privacy & Security > Microphone."
+        ])
+        exit(1)
+    }
+
+    let group = DispatchGroup()
+    var micGranted = (micStatus == .authorized)
+    if micStatus == .notDetermined {
+        group.enter()
+        AVCaptureDevice.requestAccess(for: .audio) { granted in
+            micGranted = granted
+            group.leave()
+        }
+    }
+
+    var speechGranted = (SFSpeechRecognizer.authorizationStatus() == .authorized)
+    if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+        group.enter()
+        SFSpeechRecognizer.requestAuthorization { status in
+            speechGranted = (status == .authorized)
+            group.leave()
+        }
+    }
+    group.wait()
+
+    guard micGranted else {
+        emit([
+            "type": "error",
+            "code": "mic_denied",
+            "message": "Microphone permission not granted. Enable Rivo in System Settings > Privacy & Security > Microphone."
+        ])
+        exit(1)
+    }
+
+    guard speechGranted else {
+        emit([
+            "type": "error",
+            "code": "speech_denied",
+            "message": "Speech Recognition permission not granted. Enable Rivo in System Settings > Privacy & Security > Speech Recognition."
+        ])
+        exit(1)
+    }
+
+    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+        emit([
+            "type": "error",
+            "code": "recognizer_unavailable",
+            "message": "Speech recognizer is unavailable for locale '\(locale.identifier)'."
+        ])
+        exit(1)
+    }
+
+    let useOnDevice = recognizer.supportsOnDeviceRecognition
+    if onDeviceOnly && !useOnDevice {
+        emit([
+            "type": "error",
+            "code": "not_on_device",
+            "message": "On-device speech recognition is not installed for locale '\(locale.identifier)'."
+        ])
+        exit(1)
+    }
+
+    return (recognizer, useOnDevice)
+}
+
+func resolveHardwareInputFormat(_ inputNode: AVAudioInputNode) -> AVAudioFormat {
+    if #available(macOS 14.0, *) {
+        try? inputNode.setVoiceProcessingEnabled(true)
+    }
+    let hwFormat = inputNode.inputFormat(forBus: 0)
+    let format = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0)
+        ? hwFormat
+        : inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0 && format.channelCount > 0 else {
+        emit([
+            "type": "error",
+            "code": "invalid_audio_format",
+            "message": "Microphone reported an invalid audio format (0 Hz). Check macOS Sound Input."
+        ])
+        exit(1)
+    }
+    return format
+}
+
+// MARK: - Single-Utterance Listener (`listen`)
+
 final class SpeechController {
     private let locale: Locale
     private let silenceSeconds: Double
@@ -70,102 +198,25 @@ final class SpeechController {
     }
 
     func run() {
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        if micStatus == .denied || micStatus == .restricted {
-            emit([
-                "type": "error",
-                "code": "mic_denied",
-                "message": "Microphone access denied. Enable Rivo in System Settings > Privacy & Security > Microphone."
-            ])
-            exit(1)
-        }
-
-        let group = DispatchGroup()
-        var micGranted = (micStatus == .authorized)
-        if micStatus == .notDetermined {
-            group.enter()
-            AVCaptureDevice.requestAccess(for: .audio) { granted in
-                micGranted = granted
-                group.leave()
-            }
-        }
-
-        var speechGranted = (SFSpeechRecognizer.authorizationStatus() == .authorized)
-        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-            group.enter()
-            SFSpeechRecognizer.requestAuthorization { status in
-                speechGranted = (status == .authorized)
-                group.leave()
-            }
-        }
-        group.wait()
-
-        guard micGranted else {
-            emit([
-                "type": "error",
-                "code": "mic_denied",
-                "message": "Microphone permission not granted. Enable Rivo in System Settings > Privacy & Security > Microphone."
-            ])
-            exit(1)
-        }
-
-        guard speechGranted else {
-            emit([
-                "type": "error",
-                "code": "speech_denied",
-                "message": "Speech Recognition permission not granted. Enable Rivo in System Settings > Privacy & Security > Speech Recognition."
-            ])
-            exit(1)
-        }
-
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            emit([
-                "type": "error",
-                "code": "recognizer_unavailable",
-                "message": "Speech recognizer is unavailable for locale '\(locale.identifier)'."
-            ])
-            exit(1)
-        }
-
-        let useOnDevice = recognizer.supportsOnDeviceRecognition
-        if onDeviceOnly && !useOnDevice {
-            emit([
-                "type": "error",
-                "code": "not_on_device",
-                "message": "On-device speech recognition is not installed for locale '\(locale.identifier)'."
-            ])
-            exit(1)
-        }
+        let (recognizer, useOnDevice) = ensurePermissionsAndRecognizer(
+            locale: locale,
+            onDeviceOnly: onDeviceOnly
+        )
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = useOnDevice
+        request.contextualStrings = ["Rivo", "Hey Rivo", "Discord", "Safari", "Calculator", "handoff"]
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
-        // Enable Apple hardware voice processing (echo cancellation) when supported by the audio route.
-        if #available(macOS 14.0, *) {
-            try? inputNode.setVoiceProcessingEnabled(true)
-        }
-        // Use hardware inputFormat (not outputFormat!) to prevent AirPods / BT sample-rate mismatch crashes.
-        let hwFormat = inputNode.inputFormat(forBus: 0)
-        let format = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0)
-            ? hwFormat
-            : inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 && format.channelCount > 0 else {
-            emit([
-                "type": "error",
-                "code": "invalid_audio_format",
-                "message": "Microphone reported an invalid audio format (0 Hz). Check macOS Sound Input."
-            ])
-            exit(1)
-        }
+        let format = resolveHardwareInputFormat(inputNode)
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             request.append(buffer)
 
-            let rms = Self.computeRMS(buffer)
+            let rms = computeBufferRMS(buffer)
             let now = Date()
             self.lock.lock()
             let shouldEmit = now.timeIntervalSince(self.lastLevelEmit) >= 0.08
@@ -331,19 +382,329 @@ final class SpeechController {
         recognitionTask?.cancel()
         exit(code)
     }
+}
 
-    private static func computeRMS(_ buffer: AVAudioPCMBuffer) -> Double {
-        guard let channelData = buffer.floatChannelData?[0] else { return 0.0 }
-        let frameCount = Int(buffer.frameLength)
-        if frameCount == 0 { return 0.0 }
-        var sum: Double = 0.0
-        for i in 0..<frameCount {
-            let sample = Double(channelData[i])
-            sum += sample * sample
+// MARK: - Continuous Always-On Energy-Gated Wake-Word Listener (`wake`)
+
+final class WakeController {
+    private let locale: Locale
+    private let phrases: [String]
+    private let onDeviceOnly: Bool
+
+    private var recognizer: SFSpeechRecognizer!
+    private var useOnDevice = false
+
+    private let audioEngine = AVAudioEngine()
+    private var tapInstalled = false
+    private let lock = NSLock()
+
+    private var paused = false
+    private var stopping = false
+    private var preRoll: [AVAudioPCMBuffer] = []
+    private let maxPreRollBuffers = 14
+
+    private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var activeTask: SFSpeechRecognitionTask?
+    private var activeSessionId: Int = 0
+    private var sessionStartedAt = Date.distantPast
+    private var lastVoiceAt = Date.distantPast
+    private var latestTranscript = ""
+    private var wakeSpottedAt: Date? = nil
+    private var cooldownUntil = Date.distantPast
+    private var watchdog: DispatchSourceTimer?
+
+    private let voiceThreshold: Double = 0.015
+    private let idleTeardownSeconds: Double = 3.2
+    private let maxSessionSeconds: Double = 45.0
+    private let wakeCommandPauseSeconds: Double = 0.75
+    private let maxWakeCaptureSeconds: Double = 6.0
+
+    init(locale: Locale, phrases: [String], onDeviceOnly: Bool) {
+        self.locale = locale
+        self.phrases = phrases.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        self.onDeviceOnly = onDeviceOnly
+    }
+
+    private func containsWakePhrase(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        for phrase in phrases {
+            if lower.contains(phrase) {
+                return true
+            }
         }
-        return sqrt(sum / Double(frameCount))
+        return false
+    }
+
+    func run() {
+        let (rec, onDev) = ensurePermissionsAndRecognizer(locale: locale, onDeviceOnly: onDeviceOnly)
+        self.recognizer = rec
+        self.useOnDevice = onDev
+
+        startAudioEngine()
+        emit([
+            "type": "wake_ready",
+            "locale": locale.identifier,
+            "on_device": useOnDevice
+        ])
+
+        // Control commands on stdin: "pause", "resume", "stop"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine(strippingNewline: true) {
+                let cmd = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if cmd == "pause" {
+                    self?.setPaused(true)
+                } else if cmd == "resume" {
+                    self?.setPaused(false)
+                } else if cmd == "stop" || cmd == "quit" {
+                    self?.shutdown()
+                    return
+                }
+            }
+            self?.shutdown()
+        }
+
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        t.schedule(deadline: .now() + 0.15, repeating: 0.15)
+        t.setEventHandler { [weak self] in
+            self?.tickWatchdog()
+        }
+        t.resume()
+        self.watchdog = t
+
+        RunLoop.main.run()
+    }
+
+    private func startAudioEngine() {
+        let inputNode = audioEngine.inputNode
+        if tapInstalled {
+            inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        let format = resolveHardwareInputFormat(inputNode)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.handleAudioBuffer(buffer)
+        }
+        tapInstalled = true
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+            emit([
+                "type": "error",
+                "code": "audio_start_failed",
+                "message": "Could not start wake audio engine: \(error.localizedDescription)"
+            ])
+            exit(1)
+        }
+    }
+
+    private func setPaused(_ shouldPause: Bool) {
+        lock.lock()
+        if paused == shouldPause {
+            lock.unlock()
+            return
+        }
+        paused = shouldPause
+        preRoll.removeAll()
+        let (req, task) = detachSessionLocked()
+        lock.unlock()
+
+        req?.endAudio()
+        task?.cancel()
+
+        if shouldPause {
+            audioEngine.stop()
+            if tapInstalled {
+                audioEngine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            emit(["type": "wake_paused"])
+        } else {
+            startAudioEngine()
+            emit(["type": "wake_resumed"])
+        }
+    }
+
+    private func detachSessionLocked() -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) {
+        let req = activeRequest
+        let task = activeTask
+        activeRequest = nil
+        activeTask = nil
+        latestTranscript = ""
+        wakeSpottedAt = nil
+        activeSessionId += 1
+        return (req, task)
+    }
+
+    private func handleAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+        let rms = computeBufferRMS(buffer)
+        let now = Date()
+
+        lock.lock()
+        if paused || stopping {
+            lock.unlock()
+            return
+        }
+        if now < cooldownUntil {
+            lock.unlock()
+            return
+        }
+
+        if let req = activeRequest {
+            if rms >= voiceThreshold {
+                lastVoiceAt = now
+            }
+            lock.unlock()
+            req.append(buffer)
+            return
+        }
+
+        // Idle energy-gated mode: keep short rolling pre-roll so the first word isn't clipped
+        if let copied = copyPCMBuffer(buffer) {
+            preRoll.append(copied)
+            if preRoll.count > maxPreRollBuffers {
+                preRoll.removeFirst(preRoll.count - maxPreRollBuffers)
+            }
+        }
+
+        if rms < voiceThreshold {
+            lock.unlock()
+            return
+        }
+
+        // Speech energy detected -> spin up on-device recognition task
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = useOnDevice
+        req.contextualStrings = ["Rivo", "Hey Rivo", "OK Rivo", "ريفو", "يا ريفو"] + phrases
+        activeRequest = req
+        activeSessionId += 1
+        let sid = activeSessionId
+        sessionStartedAt = now
+        lastVoiceAt = now
+        latestTranscript = ""
+        wakeSpottedAt = nil
+        let replay = preRoll
+        preRoll.removeAll()
+        lock.unlock()
+
+        for buf in replay {
+            req.append(buf)
+        }
+        req.append(buffer)
+
+        let task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            self.handleRecognitionCallback(sessionId: sid, result: result, error: error)
+        }
+        lock.lock()
+        if activeSessionId == sid {
+            activeTask = task
+        } else {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        lock.unlock()
+    }
+
+    private func handleRecognitionCallback(sessionId: Int, result: SFSpeechRecognitionResult?, error: Error?) {
+        let now = Date()
+        var emitWakeText: String? = nil
+        var toCancel: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = (nil, nil)
+
+        lock.lock()
+        guard sessionId == activeSessionId, !paused, !stopping else {
+            lock.unlock()
+            return
+        }
+        if let result {
+            let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                latestTranscript = text
+                lastVoiceAt = now
+                if wakeSpottedAt == nil && containsWakePhrase(text) {
+                    wakeSpottedAt = now
+                }
+            }
+            if result.isFinal {
+                if wakeSpottedAt != nil || containsWakePhrase(latestTranscript) {
+                    emitWakeText = latestTranscript
+                    cooldownUntil = now.addingTimeInterval(1.4)
+                }
+                toCancel = detachSessionLocked()
+            }
+        } else if error != nil {
+            if wakeSpottedAt != nil && !latestTranscript.isEmpty {
+                emitWakeText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(1.4)
+            }
+            toCancel = detachSessionLocked()
+        }
+        lock.unlock()
+
+        toCancel.0?.endAudio()
+        toCancel.1?.cancel()
+        if let text = emitWakeText, !text.isEmpty {
+            emit(["type": "wake", "text": text])
+        }
+    }
+
+    private func tickWatchdog() {
+        let now = Date()
+        var emitWakeText: String? = nil
+        var toCancel: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = (nil, nil)
+
+        lock.lock()
+        if paused || stopping || activeRequest == nil {
+            lock.unlock()
+            return
+        }
+        let idleFor = now.timeIntervalSince(lastVoiceAt)
+        let sessionAge = now.timeIntervalSince(sessionStartedAt)
+
+        if let spotted = wakeSpottedAt {
+            let sinceWake = now.timeIntervalSince(spotted)
+            // Wait briefly after the wake word to capture one-shot commands like "Hey Rivo open Calculator"
+            if idleFor >= wakeCommandPauseSeconds || sinceWake >= maxWakeCaptureSeconds {
+                emitWakeText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(1.4)
+                toCancel = detachSessionLocked()
+            }
+        } else if idleFor >= idleTeardownSeconds || sessionAge >= maxSessionSeconds {
+            // No wake word heard -> tear down to save CPU or rotate before Apple's 60s limit
+            toCancel = detachSessionLocked()
+        }
+        lock.unlock()
+
+        toCancel.0?.endAudio()
+        toCancel.1?.cancel()
+        if let text = emitWakeText, !text.isEmpty {
+            emit(["type": "wake", "text": text])
+        }
+    }
+
+    private func shutdown() {
+        lock.lock()
+        stopping = true
+        let (req, task) = detachSessionLocked()
+        lock.unlock()
+
+        watchdog?.cancel()
+        req?.endAudio()
+        task?.cancel()
+        audioEngine.stop()
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        exit(0)
     }
 }
+
+// MARK: - CLI Entry Point
 
 let args = Array(CommandLine.arguments.dropFirst())
 let command = args.first ?? "status"
@@ -372,7 +733,18 @@ if command == "status" {
         onDeviceOnly: onDeviceOnly
     )
     controller.run()
+} else if command == "wake" {
+    let defaultPhrases = "hey rivo,ok rivo,okay rivo,rivo,hey revo,revo,hey reevo,reevo,rivoo,hey ribo,hey vivo,hey river,يا ريفو,ريفو"
+    let rawPhrases = parseFlag(args, "--phrases", defaultValue: defaultPhrases)
+    let phrases = rawPhrases.split(separator: ",").map(String.init)
+    let onDeviceOnly = args.contains("--on-device-only")
+    let controller = WakeController(
+        locale: locale,
+        phrases: phrases,
+        onDeviceOnly: onDeviceOnly
+    )
+    controller.run()
 } else {
-    emit(["type": "error", "code": "unknown_command", "message": "Usage: rivo-speech [status|listen]"])
+    emit(["type": "error", "code": "unknown_command", "message": "Usage: rivo-speech [status|listen|wake]"])
     exit(2)
 }

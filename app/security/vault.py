@@ -58,6 +58,10 @@ class PrivateVault:
     def signing_pass_path(self) -> Path:
         return self.root / "signing-keychain.pass"
 
+    @property
+    def voice_settings_path(self) -> Path:
+        return self.root / "voice_settings.json"
+
     def ensure_initialized(self) -> dict[str, Any]:
         """Create isolated vault directory tree and enforce owner-only permissions (700/600)."""
         subdirs = (

@@ -318,12 +318,17 @@ def main() -> None:
         action="store_true",
         help="Launch directly into the Skydive-style floating voice HUD pill.",
     )
+    parser.add_argument(
+        "--background",
+        action="store_true",
+        help="Run silently in the macOS menu bar with always-on 'Hey Rivo' voice wake.",
+    )
     args = parser.parse_args()
 
-    if args.ui or args.hud:
+    if args.ui or args.hud or args.background:
         from app.ui.window import launch_desktop_ui
 
-        launch_desktop_ui(hud_only=args.hud)
+        launch_desktop_ui(hud_only=args.hud, background=args.background)
     else:
         run_cli()
 

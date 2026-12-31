@@ -1,0 +1,312 @@
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.voice.fast_path import normalize_voice_transcript
+from app.voice.stt import MacOSSpeechRecognizer, parse_ndjson_event
+
+DEFAULT_WAKE_PHRASES_CSV = (
+    "hey rivo,ok rivo,okay rivo,yo rivo,hi rivo,rivo,"
+    "hey revo,ok revo,revo,hey reevo,reevo,rivoo,hey ribo,hey vivo,hey river,ok river,"
+    "يا ريفو,هاي ريفو,ريفو"
+)
+
+# Prefixed wake patterns (also accept common Apple STT mishearings like "hey river" / "hey vivo")
+_PREFIXED_WAKE_RE = re.compile(
+    r"^\s*(?:(?:uh|um|so|well|please)\s+)?"
+    r"((?:hey|ok|okay|yo|hi|hello)\s+(?:rivo|revo|reevo|rivoo|ribo|river|vivo)"
+    r"|(?:يا|هاي|أهلا\s+يا|اهلا\s+يا|ازيك\s+يا)\s+ريفو)"
+    r"(?:[\s,.:;!?؟-]+(.*))?$",
+    re.IGNORECASE,
+)
+
+# Bare name wake patterns (only exact/very-close Rivo forms — NEVER plain "river" or "vivo")
+_BARE_WAKE_RE = re.compile(
+    r"^\s*(?:(?:uh|um|so|well)\s+)?"
+    r"(rivo|revo|reevo|rivoo|ريفو)"
+    r"(?:[\s,.:;!?؟-]+(.*))?$",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class WakeMatch:
+    matched_phrase: str
+    command: str
+    transcript: str
+
+
+def extract_wake_command(
+    text: str,
+    *,
+    require_prefix: bool = False,
+) -> WakeMatch | None:
+    """Detect a spoken Rivo wake phrase and split any trailing one-shot command.
+
+    Examples:
+    - "Hey Rivo" -> WakeMatch("hey rivo", "", "Hey Rivo")
+    - "Hey Rivo, open Calculator" -> WakeMatch("hey rivo", "open Calculator", ...)
+    - "Rivo what time is it?" -> WakeMatch("rivo", "what time is it?", ...)
+    - "يا ريفو افتح سفاري" -> WakeMatch("يا ريفو", "افتح سفاري", ...)
+    - "The river is wide" -> None
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    m = _PREFIXED_WAKE_RE.match(raw)
+    if m is None and not require_prefix:
+        m = _BARE_WAKE_RE.match(raw)
+    if m is None:
+        return None
+
+    phrase = re.sub(r"\s+", " ", m.group(1).strip().lower())
+    trailing = (m.group(2) or "").strip()
+    trailing = trailing.lstrip(",.:;!?؟- ").strip()
+    command = normalize_voice_transcript(trailing) if trailing else ""
+    return WakeMatch(
+        matched_phrase=phrase,
+        command=command,
+        transcript=raw,
+    )
+
+
+class WakeWordDaemon:
+    """Always-on local Apple Speech wake-word listener ('Hey Rivo' / 'Rivo' / 'يا ريفو').
+
+    Runs `rivo-speech wake` in a lightweight energy-gated background subprocess:
+    - Zero cloud APIs, zero extra model downloads.
+    - Clean `pause()` / `resume()` releases the mic while active dictation or TTS runs.
+    - Integrates with `VoiceSpeaker.is_own_echo()` so speaker output never self-triggers.
+    """
+
+    def __init__(
+        self,
+        recognizer: MacOSSpeechRecognizer,
+        *,
+        on_wake: Callable[[WakeMatch], None],
+        on_state: Callable[[str], None] | None = None,
+        on_error: Callable[[str], None] | None = None,
+        echo_checker: Callable[[str], bool] | None = None,
+        require_prefix: bool = False,
+        phrases_csv: str = DEFAULT_WAKE_PHRASES_CSV,
+    ) -> None:
+        self.recognizer = recognizer
+        self._on_wake = on_wake
+        self._on_state = on_state
+        self._on_error = on_error
+        self._echo_checker = echo_checker
+        self.require_prefix = require_prefix
+        self.phrases_csv = phrases_csv
+
+        self._lock = threading.Lock()
+        self._running = False
+        self._paused = False
+        self._proc: subprocess.Popen[str] | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    def _notify_state(self, state: str) -> None:
+        if self._on_state is not None:
+            try:
+                self._on_state(state)
+            except Exception:
+                pass
+
+    def _notify_error(self, message: str) -> None:
+        if self._on_error is not None:
+            try:
+                self._on_error(message)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+            self._paused = False
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name="rivo-wake-daemon",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._running = False
+            self._paused = False
+            proc = self._proc
+            self._proc = None
+        self._terminate_proc(proc)
+        self._notify_state("stopped")
+
+    def restart(self) -> None:
+        was_running = self.is_running
+        self.stop()
+        if was_running:
+            time.sleep(0.15)
+            self.start()
+
+    def pause(self) -> None:
+        """Temporarily release the microphone while Talk or TTS is active."""
+        with self._lock:
+            if not self._running or self._paused:
+                return
+            self._paused = True
+            proc = self._proc
+        self._send_cmd(proc, "pause")
+        self._notify_state("paused")
+
+    def resume(self) -> None:
+        """Re-arm background 'Hey Rivo' listening after Talk or TTS completes."""
+        with self._lock:
+            if not self._running or not self._paused:
+                return
+            self._paused = False
+            proc = self._proc
+        self._send_cmd(proc, "resume")
+        self._notify_state("listening")
+
+    @staticmethod
+    def _send_cmd(proc: subprocess.Popen[str] | None, cmd: str) -> None:
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(f"{cmd}\n")
+            proc.stdin.flush()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[str] | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write("stop\n")
+                proc.stdin.flush()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=0.8)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _resolve_binary(self) -> Path:
+        return self.recognizer._get_binary()
+
+    def _run_loop(self) -> None:
+        fatal_codes = {"mic_denied", "speech_denied", "recognizer_unavailable", "not_on_device"}
+        consecutive_failures = 0
+
+        while self.is_running:
+            try:
+                binary = self._resolve_binary()
+            except Exception as exc:
+                self._notify_error(f"Wake listener unavailable: {exc}")
+                break
+
+            cmd = [
+                str(binary),
+                "wake",
+                "--locale",
+                self.recognizer.locale,
+                "--phrases",
+                self.phrases_csv,
+            ]
+            if self.recognizer.on_device_only:
+                cmd.append("--on-device-only")
+
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            with self._lock:
+                if not self._running:
+                    self._terminate_proc(proc)
+                    break
+                self._proc = proc
+                should_start_paused = self._paused
+
+            if should_start_paused:
+                self._send_cmd(proc, "pause")
+
+            fatal_error = False
+            try:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    if not self.is_running:
+                        break
+                    ev = parse_ndjson_event(raw_line)
+                    if ev is None:
+                        continue
+                    if ev.type == "wake_ready":
+                        consecutive_failures = 0
+                        self._notify_state("paused" if self.is_paused else "listening")
+                    elif ev.type == "wake":
+                        if self.is_paused:
+                            continue
+                        if self._echo_checker is not None and self._echo_checker(ev.text):
+                            continue
+                        match = extract_wake_command(
+                            ev.text,
+                            require_prefix=self.require_prefix,
+                        )
+                        if match is not None:
+                            self._on_wake(match)
+                    elif ev.type == "error":
+                        self._notify_error(ev.message or "Background wake-word error.")
+                        if ev.code in fatal_codes:
+                            fatal_error = True
+                            break
+                proc.wait(timeout=2)
+            except Exception as exc:
+                if self.is_running:
+                    self._notify_error(f"Wake listener error: {exc}")
+            finally:
+                with self._lock:
+                    if self._proc is proc:
+                        self._proc = None
+                self._terminate_proc(proc)
+
+            if fatal_error or not self.is_running:
+                break
+
+            consecutive_failures += 1
+            if consecutive_failures >= 5:
+                self._notify_error(
+                    "Background wake listener stopped after repeated audio restarts. "
+                    "Check Microphone & Speech Recognition permissions in macOS Settings."
+                )
+                break
+            time.sleep(min(4.0, 1.0 * consecutive_failures))
+
+        with self._lock:
+            self._running = False
+        self._notify_state("stopped")
