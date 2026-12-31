@@ -143,7 +143,24 @@ final class SpeechController {
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
+        // Enable Apple hardware voice processing (echo cancellation) when supported by the audio route.
+        if #available(macOS 14.0, *) {
+            try? inputNode.setVoiceProcessingEnabled(true)
+        }
+        // Use hardware inputFormat (not outputFormat!) to prevent AirPods / BT sample-rate mismatch crashes.
+        let hwFormat = inputNode.inputFormat(forBus: 0)
+        let format = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0)
+            ? hwFormat
+            : inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            emit([
+                "type": "error",
+                "code": "invalid_audio_format",
+                "message": "Microphone reported an invalid audio format (0 Hz). Check macOS Sound Input."
+            ])
+            exit(1)
+        }
+
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             request.append(buffer)
@@ -168,6 +185,7 @@ final class SpeechController {
         do {
             try audioEngine.start()
         } catch {
+            inputNode.removeTap(onBus: 0)
             emit([
                 "type": "error",
                 "code": "audio_start_failed",

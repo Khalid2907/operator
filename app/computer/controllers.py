@@ -134,11 +134,19 @@ class DesktopController:
         res = self.native.call("click", {"x": x, "y": y, "button": button, "count": clicks}, timeout=10)
         return {"method": "coordinates", "x": x, "y": y, "button": button, "clicks": clicks, "ok": res.get("ok", True)}
 
-    def type_text(self, text: str) -> dict[str, Any]:
+    def type_text(self, text: str, *, multiline_safe: bool = False) -> dict[str, Any]:
         if not text:
             raise ValueError("text cannot be empty.")
-        res = self.native.call("type", {"text": text}, timeout=15)
-        return {"chars_typed": res.get("chars", len(text)), "ok": True}
+        res = self.native.call(
+            "type",
+            {"text": text, "multiline_safe": multiline_safe},
+            timeout=15,
+        )
+        return {
+            "chars_typed": res.get("chars", len(text)),
+            "method": res.get("method", "cgevent_unicode"),
+            "ok": True,
+        }
 
     def press_key(self, key: str, modifiers: list[str] | None = None) -> dict[str, Any]:
         res = self.native.call("key", {"key": key, "modifiers": modifiers or []}, timeout=10)

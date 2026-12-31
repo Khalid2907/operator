@@ -48,7 +48,8 @@ def build_helper(target: Path | None = None) -> Path:
     proc = subprocess.run(
         [
             "swiftc", "-O", str(_SWIFT_SOURCE), "-o", str(out),
-            "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "Vision",
+            "-framework", "AppKit", "-framework", "ApplicationServices",
+            "-framework", "Vision", "-framework", "Carbon",
         ],
         capture_output=True,
         text=True,

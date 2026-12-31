@@ -124,6 +124,10 @@ class RequestHumanHandoffArgs(BaseModel):
 
 class TypeTextArgs(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000, description="Unicode text to type into the focused field.")
+    multiline_safe: bool = Field(
+        default=False,
+        description="Send Shift+Return for newlines so multi-line chat messages do not submit early.",
+    )
 
 
 class PressKeyArgs(BaseModel):
@@ -276,7 +280,13 @@ def register_computer_tools(
             if len(region) != 4:
                 raise ValueError("region must have exactly 4 integers: [x, y, width, height].")
             reg_tuple = (int(region[0]), int(region[1]), int(region[2]), int(region[3]))
-        return perception.capture_screen(filename=filename, window_id=window_id, region=reg_tuple)
+        if on_overlay is not None:
+            on_overlay({"type": "overlay_capture_pause", "paused": True})
+        try:
+            return perception.capture_screen(filename=filename, window_id=window_id, region=reg_tuple)
+        finally:
+            if on_overlay is not None:
+                on_overlay({"type": "overlay_capture_pause", "paused": False})
 
     def ocr_screenshot(image_path: str, fast: bool = True) -> dict[str, Any]:
         return perception.ocr_screenshot(image_path, fast=fast)
@@ -431,8 +441,8 @@ def register_computer_tools(
             "duration_ms": duration_ms,
         }
 
-    def type_text(text: str) -> dict[str, Any]:
-        return desktop.type_text(text)
+    def type_text(text: str, multiline_safe: bool = False) -> dict[str, Any]:
+        return desktop.type_text(text, multiline_safe=multiline_safe)
 
     def press_key(key: str, modifiers: list[str] | None = None) -> dict[str, Any]:
         return desktop.press_key(key, modifiers=modifiers)

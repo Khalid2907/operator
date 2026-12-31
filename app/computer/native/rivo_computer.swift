@@ -1,15 +1,19 @@
 // rivo-computer — native macOS computer-use helper for Rivo.
 //
 // Single-shot CLI: `rivo-computer <command> [json-args]` -> prints one JSON object on stdout.
-// Uses only built-in Apple frameworks (ApplicationServices/AX, CoreGraphics, AppKit, Vision).
-// It never bypasses macOS privacy controls: every capability checks TCC status first and
-// reports `permission_required` instead of failing silently.
+// Uses only built-in Apple frameworks (ApplicationServices/AX, CoreGraphics, AppKit, Vision, Carbon).
+// Never bypasses macOS privacy controls: every capability checks TCC status first and reports
+// `permission_required` instead of failing silently.
 
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import Foundation
 import Vision
+
+// Tag applied to synthetic Rivo events (`"RIVO"` in ASCII hex) so listeners can distinguish them.
+private let rivoEventUserData: Int64 = 0x5249564F
 
 // MARK: - JSON helpers
 
@@ -146,6 +150,7 @@ func axActions(_ el: AXUIElement) -> [String] {
 }
 
 let secureRoles: Set<String> = ["AXSecureTextField"]
+let editableTextRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
 let interestingRoles: Set<String> = [
     "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem",
     "AXMenuBarItem", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider",
@@ -153,14 +158,24 @@ let interestingRoles: Set<String> = [
     "AXIncrementor", "AXSecureTextField", "AXWindow", "AXSheet", "AXToolbar", "AXList", "AXTable", "AXOutline",
 ]
 
+/// Standard macOS NSSecureTextField reports role="AXTextField" + subrole="AXSecureTextField"!
+/// Checking BOTH role and subrole prevents password field leaks and accidental writes.
+func isSecureElement(role: String, subrole: String) -> Bool {
+    secureRoles.contains(role) || secureRoles.contains(subrole)
+}
+
+func isSecureElement(_ el: AXUIElement) -> Bool {
+    isSecureElement(role: axString(el, kAXRoleAttribute), subrole: axString(el, kAXSubroleAttribute))
+}
+
 func describe(_ el: AXUIElement, id: String, depth: Int) -> [String: Any] {
     let role = axString(el, kAXRoleAttribute)
+    let subrole = axString(el, kAXSubroleAttribute)
     var node: [String: Any] = [
         "id": id,
         "role": role,
         "depth": depth,
     ]
-    let subrole = axString(el, kAXSubroleAttribute)
     if !subrole.isEmpty { node["subrole"] = subrole }
     let title = axString(el, kAXTitleAttribute)
     if !title.isEmpty { node["title"] = String(title.prefix(160)) }
@@ -168,7 +183,8 @@ func describe(_ el: AXUIElement, id: String, depth: Int) -> [String: Any] {
     if !desc.isEmpty { node["description"] = String(desc.prefix(160)) }
     let help = axString(el, kAXHelpAttribute)
     if !help.isEmpty { node["help"] = String(help.prefix(120)) }
-    if secureRoles.contains(role) {
+    if isSecureElement(role: role, subrole: subrole) {
+        node["secure"] = true
         node["value"] = "<secure field — value never read>"
     } else {
         let value = axString(el, kAXValueAttribute)
@@ -191,8 +207,24 @@ func label(of node: [String: Any]) -> String {
     return ""
 }
 
+private let chromiumElectronHints: [String] = [
+    "chrome", "chromium", "brave", "edge", "arc", "vivaldi", "opera",
+    "discord", "slack", "vscode", "code", "cursor", "notion", "spotify",
+    "figma", "whatsapp", "telegram", "electron", "antigravity",
+]
+
 func appRoot(_ app: NSRunningApplication) -> AXUIElement {
-    AXUIElementCreateApplication(app.processIdentifier)
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    // Cap per-message IPC timeout so hung/unresponsive apps never stall Rivo.
+    AXUIElementSetMessagingTimeout(root, 0.25)
+
+    // Electron & Chromium apps expose empty AX trees until AXManualAccessibility is enabled.
+    let ident = ((app.bundleIdentifier ?? "") + " " + (app.localizedName ?? "")).lowercased()
+    if chromiumElectronHints.contains(where: { ident.contains($0) }) {
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+    return root
 }
 
 /// Walk the AX tree breadth-limited; ids are child-index paths ("w0.3.1") that can be re-resolved later.
@@ -287,7 +319,7 @@ func findElements(app: NSRunningApplication, query: String, role: String?, limit
     }
 }
 
-// MARK: - Input (CGEvent)
+// MARK: - Keyboard Layout Resolution (Carbon TIS — supports Arabic / non-Latin layouts!)
 
 let keyCodes: [String: CGKeyCode] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
@@ -301,6 +333,66 @@ let keyCodes: [String: CGKeyCode] = [
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101,
     "f10": 109, "f11": 103, "f12": 111,
 ]
+
+private func buildLayoutKeyMap(from source: TISInputSource) -> [String: CGKeyCode] {
+    guard let rawPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+        return [:]
+    }
+    let cfData = Unmanaged<CFData>.fromOpaque(rawPtr).takeUnretainedValue()
+    guard let bytePtr = CFDataGetBytePtr(cfData) else { return [:] }
+    let layoutPtr = UnsafeRawPointer(bytePtr).assumingMemoryBound(to: UCKeyboardLayout.self)
+    let kbdType = UInt32(LMGetKbdType())
+    var map: [String: CGKeyCode] = [:]
+    for code in UInt16(0)..<UInt16(128) {
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var actualLen = 0
+        let status = UCKeyTranslate(
+            layoutPtr,
+            code,
+            UInt16(kUCKeyActionDisplay),
+            0,
+            kbdType,
+            OptionBits(kUCKeyTranslateNoDeadKeysBit),
+            &deadKeyState,
+            chars.count,
+            &actualLen,
+            &chars
+        )
+        if status == noErr && actualLen == 1 {
+            let s = String(utf16CodeUnits: chars, count: 1).lowercased()
+            if !s.isEmpty && map[s] == nil {
+                map[s] = CGKeyCode(code)
+            }
+        }
+    }
+    return map
+}
+
+func resolveKeyCode(_ key: String) -> CGKeyCode? {
+    let lower = key.lowercased()
+    if lower.count > 1 {
+        return keyCodes[lower]
+    }
+    // Single-character key: query active macOS layout first, then ASCII-capable fallback (for Arabic layouts).
+    if let current = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() {
+        let map = buildLayoutKeyMap(from: current)
+        if let code = map[lower] { return code }
+    }
+    if let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() {
+        let map = buildLayoutKeyMap(from: ascii)
+        if let code = map[lower] { return code }
+    }
+    return keyCodes[lower]
+}
+
+// MARK: - Input (Private-State CGEvent + Hybrid AX Typing)
+
+func makePrivateEventSource() -> CGEventSource? {
+    let src = CGEventSource(stateID: .privateState)
+    src?.localEventsSuppressionInterval = 0.0
+    return src
+}
 
 func modifierFlags(_ mods: [String]) -> CGEventFlags {
     var flags: CGEventFlags = []
@@ -318,21 +410,48 @@ func modifierFlags(_ mods: [String]) -> CGEventFlags {
 }
 
 func pressKey(_ key: String, mods: [String]) -> Bool {
-    guard let code = keyCodes[key.lowercased()] else { return false }
-    let src = CGEventSource(stateID: .hidSystemState)
+    guard let code = resolveKeyCode(key) else { return false }
+    let src = makePrivateEventSource()
     let flags = modifierFlags(mods)
     guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else { return false }
     down.flags = flags
     up.flags = flags
+    down.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+    up.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
     down.post(tap: .cghidEventTap)
     usleep(12_000)
     up.post(tap: .cghidEventTap)
     return true
 }
 
-func typeText(_ text: String) {
-    let src = CGEventSource(stateID: .hidSystemState)
+func tryAXInsertText(_ text: String) -> Bool {
+    guard !text.contains("\n"), let app = frontmostApp() else { return false }
+    let root = appRoot(app)
+    guard let feObj = axAttr(root, kAXFocusedUIElementAttribute) else { return false }
+    // swiftlint:disable:next force_cast
+    let fe = feObj as! AXUIElement
+    if isSecureElement(fe) { return false }
+    let role = axString(fe, kAXRoleAttribute)
+    guard editableTextRoles.contains(role) else { return false }
+
+    let before = axString(fe, kAXValueAttribute)
+    let err = AXUIElementSetAttributeValue(fe, kAXSelectedTextAttribute as CFString, text as CFString)
+    if err != .success { return false }
+
+    // Settle-poll briefly to verify the app accepted kAXSelectedTextAttribute (some Electron fields ignore it).
+    for _ in 0..<4 {
+        usleep(20_000)
+        let after = axString(fe, kAXValueAttribute)
+        if after != before && after.contains(text.prefix(16)) {
+            return true
+        }
+    }
+    return false
+}
+
+func typeUnicodeChunked(_ text: String) {
+    let src = makePrivateEventSource()
     // Send in small UTF-16 chunks: works for English, Arabic, emoji, independent of keyboard layout.
     let utf16 = Array(text.utf16)
     var i = 0
@@ -340,6 +459,8 @@ func typeText(_ text: String) {
         let chunk = Array(utf16[i..<min(i + 16, utf16.count)])
         if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
            let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
+            down.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+            up.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
             chunk.withUnsafeBufferPointer { buf in
                 down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: buf.baseAddress)
                 up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: buf.baseAddress)
@@ -352,20 +473,46 @@ func typeText(_ text: String) {
     }
 }
 
+func typeText(_ text: String, multilineSafe: Bool) -> String {
+    if !multilineSafe && tryAXInsertText(text) {
+        return "ax_selected_text"
+    }
+    if multilineSafe && text.contains("\n") {
+        let lines = text.components(separatedBy: "\n")
+        for (idx, line) in lines.enumerated() {
+            if !line.isEmpty {
+                typeUnicodeChunked(line)
+            }
+            if idx + 1 < lines.count {
+                // Shift+Return inserts a newline without prematurely submitting chat messages.
+                _ = pressKey("return", mods: ["shift"])
+                usleep(12_000)
+            }
+        }
+        return "cgevent_multiline_safe"
+    }
+    typeUnicodeChunked(text)
+    return "cgevent_unicode"
+}
+
 func mouseClick(at p: CGPoint, button: String, count: Int) {
-    let src = CGEventSource(stateID: .hidSystemState)
+    let src = makePrivateEventSource()
     let isRight = button == "right"
     let downType: CGEventType = isRight ? .rightMouseDown : .leftMouseDown
     let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
     let btn: CGMouseButton = isRight ? .right : .left
-    CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: btn)?
-        .post(tap: .cghidEventTap)
+    if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: btn) {
+        move.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+        move.post(tap: .cghidEventTap)
+    }
     usleep(30_000)
     for n in 1...max(1, count) {
         guard let down = CGEvent(mouseEventSource: src, mouseType: downType, mouseCursorPosition: p, mouseButton: btn),
               let up = CGEvent(mouseEventSource: src, mouseType: upType, mouseCursorPosition: p, mouseButton: btn) else { return }
         down.setIntegerValueField(.mouseEventClickState, value: Int64(n))
         up.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+        down.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+        up.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
         down.post(tap: .cghidEventTap)
         usleep(15_000)
         up.post(tap: .cghidEventTap)
@@ -374,14 +521,18 @@ func mouseClick(at p: CGPoint, button: String, count: Int) {
 }
 
 func scroll(dx: Int32, dy: Int32, at p: CGPoint?) {
-    let src = CGEventSource(stateID: .hidSystemState)
+    let src = makePrivateEventSource()
     if let p = p {
-        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?
-            .post(tap: .cghidEventTap)
+        if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left) {
+            move.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+            move.post(tap: .cghidEventTap)
+        }
         usleep(20_000)
     }
-    CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?
-        .post(tap: .cghidEventTap)
+    if let ev = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+        ev.setIntegerValueField(.eventSourceUserData, value: rivoEventUserData)
+        ev.post(tap: .cghidEventTap)
+    }
 }
 
 // MARK: - OCR (Vision)
@@ -438,6 +589,7 @@ case "status":
         "ok": true,
         "accessibility": ax,
         "screen_recording": screen,
+        "secure_input_enabled": IsSecureEventInputEnabled(),
         "process": ProcessInfo.processInfo.processName,
         "pid": Int(ProcessInfo.processInfo.processIdentifier),
         "display": displayInfo(),
@@ -445,7 +597,11 @@ case "status":
 
 case "frontmost":
     guard let app = frontmostApp() else { fail("No frontmost app", code: "not_found") }
-    var out: [String: Any] = ["ok": true, "app": appInfo(app)]
+    var out: [String: Any] = [
+        "ok": true,
+        "app": appInfo(app),
+        "secure_input_enabled": IsSecureEventInputEnabled(),
+    ]
     if accessibilityTrusted(prompt: false) {
         let root = appRoot(app)
         if let fw = axAttr(root, kAXFocusedWindowAttribute) {
@@ -513,7 +669,7 @@ case "press":
         fail("Element \(id) no longer exists (UI changed). Re-inspect the UI.", code: "stale_element")
     }
     let node = describe(el, id: id, depth: 0)
-    if secureRoles.contains(node["role"] as? String ?? "") {
+    if isSecureElement(el) {
         fail("Refusing to interact with secure password fields.", code: "secure_field")
     }
     let action = params["action"] as? String ?? "AXPress"
@@ -525,13 +681,15 @@ case "press":
 
 case "set_value":
     requireAccessibility()
+    if IsSecureEventInputEnabled() {
+        fail("macOS Secure Event Input is active (password/security field focused). Use request_human_handoff.", code: "secure_input")
+    }
     guard let app = findApp(name: params["app"] as? String, pid: params["pid"] as? Int),
           let id = params["id"] as? String, let value = params["value"] as? String else {
         fail("app, id and value are required", code: "bad_args")
     }
     guard let el = resolve(app: app, id: id) else { fail("Element \(id) no longer exists.", code: "stale_element") }
-    let node = describe(el, id: id, depth: 0)
-    if secureRoles.contains(node["role"] as? String ?? "") { fail("Refusing to write secure fields.", code: "secure_field") }
+    if isSecureElement(el) { fail("Refusing to write secure password fields.", code: "secure_field") }
     AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, value as CFString)
     if err != .success { fail("Setting value failed (code \(err.rawValue)).", code: "ax_set_failed") }
@@ -545,9 +703,22 @@ case "click":
 
 case "type":
     requireAccessibility()
+    if IsSecureEventInputEnabled() {
+        fail("macOS Secure Event Input is active (password/security field focused). Use request_human_handoff.", code: "secure_input")
+    }
+    if let app = frontmostApp() {
+        let root = appRoot(app)
+        if let feObj = axAttr(root, kAXFocusedUIElementAttribute) {
+            // swiftlint:disable:next force_cast
+            if isSecureElement(feObj as! AXUIElement) {
+                fail("Focused input is a secure password field. Use request_human_handoff so the user types it.", code: "secure_field")
+            }
+        }
+    }
     guard let text = params["text"] as? String else { fail("text required", code: "bad_args") }
-    typeText(text)
-    emit(["ok": true, "chars": text.count])
+    let multilineSafe = params["multiline_safe"] as? Bool ?? false
+    let method = typeText(text, multilineSafe: multilineSafe)
+    emit(["ok": true, "chars": text.count, "method": method])
 
 case "key":
     requireAccessibility()

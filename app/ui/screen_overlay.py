@@ -54,6 +54,7 @@ class ScreenOverlayHUD(QWidget):
         self._banner_text: str = ""
         self._marker: OverlayMarker | None = None
         self._phase: float = 0.0
+        self._capture_paused: bool = False
 
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick)
@@ -73,10 +74,25 @@ class ScreenOverlayHUD(QWidget):
         if screen is not None:
             self.setGeometry(screen.geometry())
 
+    def set_capture_paused(self, paused: bool) -> None:
+        """Temporarily hide overlay during capture_screen so Rivo's own banner never pollutes Vision OCR."""
+        self._capture_paused = paused
+        if paused:
+            self.hide()
+            return
+        if self._marker is not None or self._handoff_state in {"agent_acting", "waiting_approval"}:
+            self._fit_primary_screen()
+            self.show()
+            self.update()
+
     def set_handoff_state(self, state: HandoffState, reason: str = "") -> None:
         self._handoff_state = state
         self._banner_text = reason
         self._fit_primary_screen()
+
+        if self._capture_paused:
+            self.hide()
+            return
 
         if state in {"agent_acting", "waiting_approval"}:
             self._hide_flash_timer.stop()

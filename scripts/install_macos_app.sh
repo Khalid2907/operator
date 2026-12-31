@@ -7,8 +7,9 @@ INSTALL_DIR="${1:-/Applications}"
 APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
+ENTITLEMENTS="${PROJECT_DIR}/scripts/Rivo.entitlements"
 
-echo "Installing ${APP_NAME} v2.0 to ${APP_BUNDLE}..."
+echo "Installing ${APP_NAME} v2.1 to ${APP_BUNDLE}..."
 mkdir -p "${MACOS_DIR}"
 
 # 1. Compile native macOS Speech helper into app bundle
@@ -20,13 +21,13 @@ if [[ -f "${SPEECH_SRC}" ]]; then
         -framework AVFoundation -framework Speech -framework Foundation
 fi
 
-# 2. Compile native macOS computer-use helper (AX, CGEvent, Vision OCR) into app bundle
+# 2. Compile native macOS computer-use helper (AX, CGEvent, Vision OCR, Carbon TIS) into app bundle
 COMPUTER_SRC="${PROJECT_DIR}/app/computer/native/rivo_computer.swift"
 COMPUTER_BIN="${MACOS_DIR}/rivo-computer"
 if [[ -f "${COMPUTER_SRC}" ]]; then
     echo "Compiling native macOS computer-use helper into ${COMPUTER_BIN}..."
     swiftc -O "${COMPUTER_SRC}" -o "${COMPUTER_BIN}" \
-        -framework AppKit -framework ApplicationServices -framework Vision
+        -framework AppKit -framework ApplicationServices -framework Vision -framework Carbon
 fi
 
 # 3. Compile native Mach-O launcher binary so macOS TCC properly attributes
@@ -73,7 +74,28 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc sign the bundle with stable identifier so macOS TCC recognizes Rivo.app cleanly
-codesign --force --deep --sign - --identifier "com.khalid.rivo" "${APP_BUNDLE}" >/dev/null 2>&1 || true
+# 4. Sign binaries + bundle with a stable local identity so macOS TCC grants survive rebuilds!
+KEYCHAIN="${HOME}/Library/Keychains/rivo-signing.keychain-db"
+SIGN_ID=""
+if [[ -x "${PROJECT_DIR}/scripts/local_signing_identity.sh" ]] || [[ -f "${PROJECT_DIR}/scripts/local_signing_identity.sh" ]]; then
+    SIGN_ID="$(bash "${PROJECT_DIR}/scripts/local_signing_identity.sh" 2>/dev/null || true)"
+fi
+
+if [[ -n "${SIGN_ID}" ]]; then
+    echo "Signing ${APP_NAME} with stable local identity (${SIGN_ID:0:12}...)..."
+    for bin in "${SPEECH_BIN}" "${COMPUTER_BIN}"; do
+        if [[ -f "${bin}" ]]; then
+            codesign --force --sign "${SIGN_ID}" --keychain "${KEYCHAIN}" \
+                --options runtime --timestamp=none "${bin}"
+        fi
+    done
+    codesign --force --sign "${SIGN_ID}" --keychain "${KEYCHAIN}" \
+        --entitlements "${ENTITLEMENTS}" --options runtime --timestamp=none \
+        --identifier "com.khalid.rivo" "${APP_BUNDLE}"
+    echo "Signed with stable local identity (macOS TCC permissions persist across rebuilds)."
+else
+    echo "Warning: falling back to ad-hoc signing (macOS TCC may reset on rebuild)."
+    codesign --force --deep --sign - --identifier "com.khalid.rivo" "${APP_BUNDLE}" >/dev/null 2>&1 || true
+fi
 
 echo "Installed and signed: ${APP_BUNDLE}"
