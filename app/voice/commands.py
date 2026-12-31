@@ -49,7 +49,10 @@ _DENY_WORDS = {
 
 _STOP_WORDS = {
     "stop",
+    "stop talking",
+    "stop speaking",
     "quiet",
+    "be quiet",
     "silence",
     "shut up",
     "cancel",
@@ -139,11 +142,16 @@ def detect_approval_command(text: str) -> ApprovalDecision | None:
 def detect_stop_command(text: str) -> bool:
     """Detect brief spoken barge-in / stop commands."""
     norm = _normalize(text)
-    return bool(norm and norm in _STOP_WORDS)
+    if not norm or len(norm.split()) > 4:
+        return False
+    return norm in _STOP_WORDS or any(phrase in norm for phrase in _STOP_WORDS)
 
 
-# Backwards-compatible aliases used by tests and UI
-parse_voice_approval = detect_approval_command
+# Backwards-compatible helpers used by tests and UI
+def parse_voice_approval(text: str) -> Literal["approve", "deny", "unknown"]:
+    return detect_approval_command(text) or "unknown"
+
+
 is_stop_command = detect_stop_command
 
 

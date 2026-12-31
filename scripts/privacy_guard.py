@@ -90,13 +90,17 @@ def load_local_blocklist(blocklist_path: Path | None = None) -> list[str]:
 
 
 def check_path_violation(rel_path: str) -> str | None:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = rel_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
     lower = norm.lower()
     p = Path(norm)
     for prefix in BLOCKED_PATH_PREFIXES:
         if lower.startswith(prefix) or f"/{prefix}" in lower:
             return f"Blocked private/training directory path: '{norm}'"
-    if p.name.lower() in BLOCKED_FILENAMES:
+    if p.name.lower() in BLOCKED_FILENAMES or (
+        p.name.lower().startswith(".env") and p.name.lower() != ".env.example"
+    ):
         return f"Blocked private filename: '{norm}'"
     if p.suffix.lower() in BLOCKED_EXTENSIONS:
         return f"Blocked sensitive/database/audio extension ({p.suffix}): '{norm}'"
