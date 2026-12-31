@@ -1,6 +1,9 @@
+import time
 from typing import Any
 
 import requests
+
+from app.llm.profiles import InferenceMetrics
 
 
 class OllamaClient:
@@ -10,11 +13,14 @@ class OllamaClient:
         base_url: str = "http://localhost:11434",
         timeout: int = 120,
         keep_alive: str = "15m",
+        default_options: dict[str, Any] | None = None,
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.keep_alive = keep_alive
+        self.default_options: dict[str, Any] = dict(default_options or {})
+        self.last_metrics: InferenceMetrics | None = None
 
     def warm_up(self) -> bool:
         """Ask Ollama to preload the model into RAM without generating tokens."""
@@ -33,6 +39,22 @@ class OllamaClient:
         except Exception:
             return False
 
+    def _record_metrics(self, data: dict[str, Any], total_ms: int) -> None:
+        prompt_tok = int(data.get("prompt_eval_count") or 0)
+        eval_tok = int(data.get("eval_count") or 0)
+        prompt_ns = int(data.get("prompt_eval_duration") or 0)
+        eval_ns = int(data.get("eval_duration") or 0)
+        tps = round(eval_tok / (eval_ns / 1e9), 1) if eval_tok > 0 and eval_ns > 0 else 0.0
+        self.last_metrics = InferenceMetrics(
+            model=str(data.get("model") or self.model),
+            prompt_tokens=prompt_tok,
+            eval_tokens=eval_tok,
+            prompt_eval_ms=int(prompt_ns / 1e6),
+            eval_ms=int(eval_ns / 1e6),
+            total_ms=total_ms,
+            tokens_per_sec=tps,
+        )
+
     def chat_messages(
         self,
         messages: list[dict[str, Any]],
@@ -40,8 +62,9 @@ class OllamaClient:
         think: bool | None = None,
         format: str | dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Send a full message history (system/user/assistant/tool) to Ollama."""
+        """Send a full message history (system/user/assistant/tool) to Ollama with metrics."""
         url = f"{self.base_url}/api/chat"
 
         payload: dict[str, Any] = {
@@ -57,15 +80,39 @@ class OllamaClient:
         if tools is not None:
             payload["tools"] = tools
 
-        response = requests.post(
-            url,
-            json=payload,
-            timeout=self.timeout,
-        )
-        response.raise_for_status()
+        merged_options = {**self.default_options, **(options or {})}
+        if merged_options:
+            payload["options"] = merged_options
 
-        data = response.json()
-        return data["message"]
+        started = time.perf_counter()
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    timeout=self.timeout,
+                )
+                # Self-heal rare 4B XML tool-call syntax glitches from Ollama server-side parser
+                if response.status_code == 500 and attempt == 0 and "xml syntax error" in response.text.lower():
+                    opts = dict(payload.get("options") or {})
+                    opts["repeat_penalty"] = 1.0
+                    opts["temperature"] = min(0.5, float(opts.get("temperature", 0.1)) + 0.15)
+                    payload["options"] = opts
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                total_ms = int((time.perf_counter() - started) * 1000)
+                self._record_metrics(data, total_ms)
+                return data["message"]
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.4)
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     def chat(
         self,
@@ -76,6 +123,7 @@ class OllamaClient:
         think: bool | None = None,
         format: str | dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> str:
         """Convenience wrapper for single-turn text or multimodal (vision) prompts."""
         messages: list[dict[str, Any]] = []
@@ -91,6 +139,7 @@ class OllamaClient:
             think=think,
             format=format,
             tools=tools,
+            options=options,
         )
         return reply.get("content", "")
 
