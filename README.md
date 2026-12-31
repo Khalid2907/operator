@@ -9,7 +9,7 @@ Always-on **"Hey Rivo"** background wake · SkyDive-style screen handoff · Nati
 [![Python 3.14+](https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Swift Native](https://img.shields.io/badge/Swift-AX%20%C2%B7%20Vision%20%C2%B7%20Speech-F05138?logo=swift&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Ollama Qwen 3.5](https://img.shields.io/badge/Ollama-Qwen%203.5%20(2B%2F4B%2F9B)-111827)](https://ollama.com)
-[![Tests](https://img.shields.io/badge/Tests-79%20passing-10B981)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-84%20passing-10B981)](tests/)
 [![Pyright](https://img.shields.io/badge/Pyright-0%20errors-3B82F6)](pyrightconfig.json)
 [![Local Only](https://img.shields.io/badge/Privacy-100%25%20Local-6366F1)](#security--privacy-by-design)
 
@@ -33,7 +33,7 @@ Zero cloud API keys. Zero subscription fees. Designed from the ground up to run 
 | **SkyDive-Style Voice & Screen Handoff** | Seamless Human ↔ Agent screen control with a click-through full-screen glowing control border (auto-paused during screenshots), animated target rings (`click_on_screen` / `annotate_screen`), automatic physical mouse takeover detection, **Take Over** / **Hand Back** HUD buttons, and live mid-action voice steering. |
 | **Native macOS Swift Control (`rivo-computer`)** | Zero-dependency compiled Swift helper covering Accessibility tree inspection (`AXManualAccessibility` for Electron/Chromium apps like Chrome, Discord, VS Code, Notion), Retina-scaled Apple Vision OCR, Carbon TIS layout-aware shortcuts (works while typing in Arabic), private-state `CGEvent` injection, and `multiline_safe` (`Shift+Return`) chat typing. |
 | **4B-Optimized Agent Engine** | Dynamic intent-based `ToolRouter` (`58 → 4–12` tools per turn + `discover_tools`), single-system-message folding for Qwen 3.5, XML-safe inference profiles (`repeat_penalty=1.0`), progressive `SKILL.md` playbooks (`read_skill`), period-2/3 ping-pong & spam loop guards, plain-text tool-call repair, and a `~50–200 ms` zero-LLM fast-path. |
-| **Structured Memory & Local RAG** | SQLite WAL task audit logs, query-scoped bilingual English/Arabic structured memory retrieval, and local document indexing with cosine similarity search. |
+| **Structured Memory, Personal Voice & Local RAG** | SQLite WAL task audit logs, query-scoped bilingual English/Arabic structured memory retrieval, local **Personal Voice Engine** (`app/personal_voice/` — ChatGPT export ingestion, FTS5 style retrieval, ChatML SFT/LoRA JSONL export, and personalized `rivo-personal` Ollama model builder), and local document RAG search. |
 | **Defense-in-Depth Security & Privacy** | Out-of-repo `~/.rivo-private/` vault (`chmod 700/600`), automated Git `pre-commit` & `pre-push` privacy hooks, per-call random-nonce prompt-injection fencing, web turn-taint escalation, semantic UI risk gates (`Delete`/`Send`/`Buy`/`Pay`/`Cmd+Q`), value-based secret redaction, and persistent local code signing so macOS TCC permissions survive rebuilds. |
 
 ---
@@ -91,7 +91,7 @@ All measurements recorded locally on **Apple MacBook Air M5 (16 GB unified RAM, 
 | **Prompt Token Reduction** | **`-79.9%`** (`6,521 → 1,311` avg tok/turn) | Dynamic `ToolRouter` vs. sending all tool schemas |
 | **Single-Turn Inference Latency** | **`4.31×` faster** (`6,760 ms → 1,570 ms`) | On `qwen3.5:4b` with `repeat_penalty=1.0` |
 | **Zero-LLM Fast-Path Latency** | **`~50–200 ms`** (`0` tokens) | Time/date, permission readiness check, single-app focus |
-| **Offline Unit Test Suite** | **`79 / 79` passing** (`~1.7 s`) | Core, browser, desktop, voice, wake, handoff, memory, security |
+| **Offline Unit Test Suite** | **`84 / 84` passing** (`~1.8 s`) | Core, browser, desktop, voice, wake, handoff, personal voice, memory, security |
 | **Evaluation Scorecard** | **`7 / 7` (`100%`)** | `100%` completion, `100%` tool selection, **`0` unauthorized actions** |
 | **Static Type Checking** | **`0 errors, 0 warnings`** | Verified with `npx pyright` |
 
@@ -177,10 +177,10 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 
 ---
 
-## Registered Tools (58)
+## Registered Tools (60)
 
 <details>
-<summary><strong>Click to expand all 58 tools across 10 categories</strong></summary>
+<summary><strong>Click to expand all 60 tools across 10 categories</strong></summary>
 
 | Category | Tools | Default Autonomy Policy |
 | --- | --- | --- |
@@ -193,7 +193,7 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 | **Workspace Filesystem & Index (8)** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file`, `copy_file`, `filesystem_index_scan`, `filesystem_search_index` | Safe (`filesystem_read` / `filesystem_write`; sandboxed to `workspace/`, sensitive dirs excluded) |
 | **Filesystem Move / Delete (2)** | `move_file`, `delete_file` | Approval required (`filesystem_delete` always asks by default) |
 | **macOS Network (3)** | `ping_host`, `get_network_info`, `scan_wifi_networks` | Safe (fixed argv, no arbitrary shell) |
-| **Memory & Local RAG (6)** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory`, `index_workspace_documents`, `search_knowledge_base` | Safe (local SQLite WAL + bilingual retriever) |
+| **Memory, Personal Voice & Local RAG (8)** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory`, `search_past_conversations`, `get_personal_voice_profile`, `index_workspace_documents`, `search_knowledge_base` | Safe (local SQLite WAL + FTS5 + bilingual retriever in `~/.rivo-private/`) |
 
 </details>
 
@@ -205,7 +205,7 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 # Static type check (0 errors)
 npx --yes pyright
 
-# Offline unit test suite (79 tests)
+# Offline unit test suite (84 tests)
 .venv/bin/python -m unittest discover -s tests -p "test_*.py" -v
 
 # Agent evaluation scorecard (7 benchmark scenarios)
@@ -223,6 +223,7 @@ rivo/
 │   ├── computer/      # Native Swift helper (rivo_computer.swift), Perception, CDP, Handoff, Controllers
 │   ├── llm/           # OllamaClient, Qwen-safe InferenceProfiles, Prompts, Pydantic schemas
 │   ├── memory/        # Structured PersonalMemoryStore & bilingual MemoryRetriever
+│   ├── personal_voice/# Local Personal Voice Engine, ChatGPT export importer, SFT/LoRA exporter & Modelfile builder
 │   ├── rag/           # Local embeddings, chunking & SQLite KnowledgeBase
 │   ├── security/      # PermissionChecker, untrusted nonce fencing, SecretRedactor, PrivateVault
 │   ├── skills/        # Progressive-disclosure SKILL.md loader + read_skill tool
@@ -232,8 +233,8 @@ rivo/
 │   ├── voice/         # Native Swift rivo-speech (STT + wake), WakeWordDaemon, TTS, Fast-Path
 │   └── main.py        # Unified CLI, --ui, --hud & --background entry point
 ├── skills/            # Bundled progressive SKILL.md playbooks
-├── scripts/           # App builder, persistent local code signing, Git privacy hooks
-├── tests/             # 79 offline unit tests + 7-case evaluation scorecard
+├── scripts/           # App builder, persistent local code signing, Git privacy hooks, personal voice trainer
+├── tests/             # 84 offline unit tests + 7-case evaluation scorecard
 └── docs/              # Engineering log, computer-use audit & reference research reports
 ```
 
