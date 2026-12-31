@@ -37,6 +37,11 @@ LAUNCHER_BIN="${MACOS_DIR}/Rivo"
 echo "Compiling native Mach-O launcher into ${LAUNCHER_BIN}..."
 swiftc -O "${LAUNCHER_SRC}" -o "${LAUNCHER_BIN}" -framework Foundation
 
+# XML-escape PROJECT_DIR (e.g. paths containing '&' like 'AI & Automation') for Info.plist
+PROJECT_DIR_XML="${PROJECT_DIR//&/&amp;}"
+PROJECT_DIR_XML="${PROJECT_DIR_XML//</&lt;}"
+PROJECT_DIR_XML="${PROJECT_DIR_XML//>/&gt;}"
+
 cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,7 +62,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>RivoProjectDir</key>
-    <string>${PROJECT_DIR}</string>
+    <string>${PROJECT_DIR_XML}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
@@ -73,6 +78,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+plutil -lint "${CONTENTS_DIR}/Info.plist" >/dev/null
 
 # 4. Sign binaries + bundle with a stable local identity so macOS TCC grants survive rebuilds!
 KEYCHAIN="${HOME}/Library/Keychains/rivo-signing.keychain-db"

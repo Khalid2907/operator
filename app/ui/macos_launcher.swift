@@ -10,7 +10,7 @@ let macosDir = bundleURL.appendingPathComponent("Contents/MacOS")
 let info = Bundle.main.infoDictionary ?? [:]
 
 let projectDir = (info["RivoProjectDir"] as? String)
-    ?? (NSHomeDirectory() + "/khalid-ai/operator")
+    ?? (NSHomeDirectory() + "/AI & Automation/Agents/rivo")
 let pythonPath = projectDir + "/.venv/bin/python"
 let speechBin = macosDir.appendingPathComponent("rivo-speech").path
 let computerBin = macosDir.appendingPathComponent("rivo-computer").path
