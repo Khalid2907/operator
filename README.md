@@ -11,6 +11,7 @@ A locally running **voice-controlled AI desktop agent** built with Python, Ollam
 - **Structured Personal Memory & Isolated Private Vault (`app/memory/`, `app/security/vault.py`):** Personal memory, SQLite DB, and future training/voice datasets live strictly **outside the Git repository** in `~/.rivo-private/` (`chmod 700` dirs / `chmod 600` files), protected by hardened `.gitignore` rules and automated Git `pre-commit` & `pre-push` privacy hooks (`scripts/privacy_guard.py` + `./scripts/install_git_hooks.sh`) that block private paths, credentials, audio/DB files, and local-only blocklist terms from ever entering public GitHub.
 - **4B Model & Agent Intelligence Engine (`app/tools/router.py`, `app/llm/profiles.py`, `app/agent/context.py`):** Dynamic intent-based tool routing (prunes `56` tools down to `~4–12` relevant tools per turn with on-demand `discover_tools` expansion — cutting `qwen3.5:4b` prompt tokens by **`79.9%`** and cutting single-turn latency **`4.31×`** on Apple M5), Qwen 3.5 XML-safe deterministic inference profiles (`repeat_penalty=1.0`), multi-turn sliding-window conversation history, tool output compaction, alias auto-repair, hybrid 3-tier UI grounding (`ground_ui_target`), dynamic failure replanning, and SQLite token/speed telemetry.
 - **SkyDive-Style Voice & Computer Handoff (`app/computer/handoff.py`, `app/ui/screen_overlay.py`, `app/ui/voice_hud.py`):** Seamless Human ↔ Agent screen control with click-through full-screen glowing control border (auto-paused during `capture_screen` so overlay text never pollutes Vision OCR), animated target rings & `annotate_screen` visual callouts, one-call `click_on_screen` (AX → Retina OCR → click), automatic physical mouse takeover detection, `Take Over` / `Hand Back` pill buttons, live mid-action voice redirection (`Ctrl+Space` while Rivo is acting), bilingual spoken handoff commands (`pause`/`continue`/`استنى`/`كمل`), and live frontmost-window context injection.
+- **Background Menu-Bar Mode & Always-On Voice Wake (`app/voice/wake.py`, `app/voice/background.py`, `app/voice/macos_speech.swift`):** Closing the window minimizes Rivo into the macOS menu bar while an energy-gated on-device Apple Speech wake listener (`rivo-speech wake`) silently listens for **"Hey Rivo"** / **"Rivo"** / **"يا ريفو"** (with pre-roll buffering, 45 s auto-rotation, and zero mic contention). Calling **"Hey Rivo"** pops the Floating Voice HUD into live listening; one-shot commands like **"Hey Rivo, open Calculator"** execute immediately. Supports `--background` launch and an optional macOS LaunchAgent login toggle in *Settings & Voice*.
 - **Reference-Engineered Security, Native macOS & 4B Reliability Upgrades (`docs/research/REFERENCES_ANALYSIS.md`):**
   - **Stable Local Code Signing (`scripts/local_signing_identity.sh`, `scripts/Rivo.entitlements`):** Persistent local signing identity so macOS TCC permissions (`Accessibility`, `Screen Recording`, `Microphone`, `Speech Recognition`) survive `/Applications/Rivo.app` rebuilds.
   - **Hardened Native Swift Control & Audio (`rivo_computer.swift`, `macos_speech.swift`):** `AXManualAccessibility` for Electron/Chromium apps (`Discord`, `Chrome`, `VS Code`, `Notion`), complete `NSSecureTextField` (`role` + `subrole`) & `IsSecureEventInputEnabled()` password blocking, Carbon TIS Arabic/non-Latin keyboard layout shortcut resolution, isolated `CGEventSource(.privateState)` events, hybrid AX-first + `multiline_safe` (`Shift+Return`) typing, and AirPods-safe `inputFormat` + hardware voice processing (AEC).
@@ -27,6 +28,9 @@ python -m app.main --ui
 
 # Launch directly into the Floating Voice HUD pill
 python -m app.main --hud
+
+# Launch silently in the macOS menu bar with always-on "Hey Rivo" voice wake
+python -m app.main --background
 
 # Or run the interactive CLI (supports 'voice', 'history', 'index')
 python -m app.main
@@ -45,7 +49,7 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (75 tests)
+# Offline unit test suite (79 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard
