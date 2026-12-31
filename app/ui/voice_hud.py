@@ -1,8 +1,7 @@
 import math
-from typing import Any
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -17,6 +16,8 @@ STATE_COLORS: dict[str, str] = {
     "idle": "#3b82f6",
     "listening": "#10b981",
     "thinking": "#8b5cf6",
+    "acting": "#a855f7",
+    "human_control": "#10b981",
     "speaking": "#06b6d4",
     "approval": "#f59e0b",
     "error": "#ef4444",
@@ -49,7 +50,7 @@ class VoiceVisualizerWidget(QWidget):
 
     def _tick(self) -> None:
         self._phase = (self._phase + 0.18) % (math.tau * 10)
-        if self._state in {"listening", "thinking", "speaking", "approval"}:
+        if self._state in {"listening", "thinking", "acting", "speaking", "approval"}:
             self.update()
 
     def paintEvent(self, _event: QPaintEvent) -> None:
@@ -82,7 +83,7 @@ class VoiceVisualizerWidget(QWidget):
                 energy = max(0.18, min(1.0, self._rms * 1.25 * (0.55 + 0.65 * wave)))
             elif self._state == "speaking":
                 energy = 0.25 + 0.65 * wave
-            elif self._state in {"thinking", "approval"}:
+            elif self._state in {"thinking", "acting", "approval"}:
                 energy = 0.18 + 0.35 * wave
             else:
                 energy = 0.16
@@ -98,13 +99,15 @@ class VoiceVisualizerWidget(QWidget):
 
 
 class FloatingVoiceHUD(QWidget):
-    """Always-on-top Skydive-style floating voice companion pill."""
+    """Always-on-top Skydive-style floating voice & computer-handoff companion pill."""
 
     talk_toggled = Signal()
     stop_requested = Signal()
     mute_toggled = Signal()
     open_window_requested = Signal()
     approval_decided = Signal(bool)
+    takeover_requested = Signal()
+    resume_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -131,7 +134,7 @@ class FloatingVoiceHUD(QWidget):
         self.pill.setStyleSheet(
             """
             QFrame#voicePill {
-                background-color: rgba(17, 20, 28, 240);
+                background-color: rgba(17, 20, 28, 242);
                 border: 1px solid #2f384d;
                 border-radius: 26px;
             }
@@ -164,6 +167,18 @@ class FloatingVoiceHUD(QWidget):
                 background-color: #dc2626;
                 border: none;
             }
+            QPushButton#takeoverBtn {
+                background-color: #d97706;
+                border: none;
+                color: #ffffff;
+            }
+            QPushButton#takeoverBtn:hover { background-color: #b45309; }
+            QPushButton#resumeBtn {
+                background-color: #7c3aed;
+                border: none;
+                color: #ffffff;
+            }
+            QPushButton#resumeBtn:hover { background-color: #6d28d9; }
             """
         )
 
@@ -176,7 +191,7 @@ class FloatingVoiceHUD(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setSpacing(1)
-        self.state_label = QLabel("Rivo v2 • Ready")
+        self.state_label = QLabel("Rivo • Ready")
         self.state_label.setStyleSheet("font-size: 11px; font-weight: 700; color: #93c5fd;")
         self.transcript_label = QLabel("Click Talk or press Ctrl+Space to speak…")
         self.transcript_label.setStyleSheet("font-size: 13px; color: #f8fafc;")
@@ -186,7 +201,7 @@ class FloatingVoiceHUD(QWidget):
         text_col.addWidget(self.transcript_label)
         row.addLayout(text_col, stretch=1)
 
-        # Inline approval buttons (hidden unless an approval gate is active)
+        # Inline approval buttons
         self.approve_btn = QPushButton("Approve")
         self.approve_btn.setObjectName("approveBtn")
         self.approve_btn.setVisible(False)
@@ -197,8 +212,22 @@ class FloatingVoiceHUD(QWidget):
         self.deny_btn.setVisible(False)
         self.deny_btn.clicked.connect(lambda: self.approval_decided.emit(False))
 
+        # SkyDive computer handoff buttons (Take Over <-> Hand Back)
+        self.takeover_btn = QPushButton("Take Over")
+        self.takeover_btn.setObjectName("takeoverBtn")
+        self.takeover_btn.setToolTip("Pause Rivo immediately and take back mouse & keyboard control (Esc)")
+        self.takeover_btn.setVisible(False)
+        self.takeover_btn.clicked.connect(self.takeover_requested.emit)
+
+        self.resume_btn = QPushButton("Hand Back")
+        self.resume_btn.setObjectName("resumeBtn")
+        self.resume_btn.setToolTip("Hand control back to Rivo so it continues the task")
+        self.resume_btn.setVisible(False)
+        self.resume_btn.clicked.connect(self.resume_requested.emit)
+
         self.talk_btn = QPushButton("Talk")
         self.talk_btn.setObjectName("talkBtn")
+        self.talk_btn.setToolTip("Speak a command or redirect Rivo live mid-action (Ctrl+Space)")
         self.talk_btn.clicked.connect(self.talk_toggled.emit)
 
         self.mute_btn = QPushButton("Voice On")
@@ -209,6 +238,8 @@ class FloatingVoiceHUD(QWidget):
 
         row.addWidget(self.approve_btn)
         row.addWidget(self.deny_btn)
+        row.addWidget(self.takeover_btn)
+        row.addWidget(self.resume_btn)
         row.addWidget(self.talk_btn)
         row.addWidget(self.mute_btn)
         row.addWidget(self.expand_btn)
@@ -230,24 +261,27 @@ class FloatingVoiceHUD(QWidget):
         self.visualizer.set_state(state)
         self._listening = state == "listening"
         titles = {
-            "idle": "Rivo v2 • Ready",
-            "listening": "LISTENING • Speak now (auto-sends on pause)",
-            "thinking": "THINKING • Running tools…",
+            "idle": "Rivo • Ready",
+            "listening": "LISTENING • Speak command or live redirect…",
+            "thinking": "RIVO ACTING • Move mouse or say 'pause' to take over",
+            "acting": "RIVO ACTING • Click Talk to redirect live • Esc to take over",
+            "human_control": "YOU HAVE CONTROL • Say 'continue' or click Hand Back",
             "speaking": "SPEAKING • Click Talk or Esc to interrupt",
             "approval": "APPROVAL REQUIRED • Say approve/deny or click",
             "error": "VOICE ERROR",
         }
-        self.state_label.setText(titles.get(state, "Rivo v2"))
+        self.state_label.setText(titles.get(state, "Rivo"))
         color = STATE_COLORS.get(state, "#93c5fd")
         self.state_label.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {color};")
         if subtitle:
             trimmed = subtitle if len(subtitle) <= 68 else subtitle[:65] + "…"
             self.transcript_label.setText(trimmed)
 
-        self.talk_btn.setText("Stop" if self._listening else "Talk")
-        show_approval = state == "approval"
-        self.approve_btn.setVisible(show_approval)
-        self.deny_btn.setVisible(show_approval)
+        self.talk_btn.setText("Stop" if self._listening else ("Redirect" if state in {"thinking", "acting"} else "Talk"))
+        self.approve_btn.setVisible(state == "approval")
+        self.deny_btn.setVisible(state == "approval")
+        self.takeover_btn.setVisible(state in {"thinking", "acting"})
+        self.resume_btn.setVisible(state == "human_control")
         self.adjustSize()
 
     def set_level(self, rms: float) -> None:

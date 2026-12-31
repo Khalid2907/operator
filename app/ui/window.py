@@ -5,8 +5,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -30,11 +30,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.computer.handoff import HandoffController, HandoffState
 from app.main import build_runtime
 from app.security.permissions import ApprovalMode, PermissionChecker
 from app.ui.markdown_render import markdown_to_html
+from app.ui.screen_overlay import ScreenOverlayHUD
 from app.ui.voice_hud import FloatingVoiceHUD
-from app.voice.commands import is_stop_command, parse_voice_approval
+from app.voice.commands import (
+    detect_handoff_command,
+    is_stop_command,
+    parse_voice_approval,
+    play_sound_cue,
+)
 from app.voice.stt import MacOSSpeechRecognizer, VoiceEvent
 from app.voice.tts import VoiceSpeaker, list_available_voices
 
@@ -248,6 +255,10 @@ class SpeakerSignalBridge(QObject):
     speaking_changed = Signal(bool)
 
 
+class HandoffSignalBridge(QObject):
+    state_changed = Signal(str, str)
+
+
 class RivoMainWindow(QMainWindow):
     """Rivo v2.0 PySide6 Voice & Local AI Agent Control Center."""
 
@@ -261,6 +272,14 @@ class RivoMainWindow(QMainWindow):
 
         self.speaker_bridge = SpeakerSignalBridge()
         self.speaker_bridge.speaking_changed.connect(self._on_speaking_changed)
+
+        self.handoff_bridge = HandoffSignalBridge()
+        self.handoff_bridge.state_changed.connect(self._on_handoff_state_changed)
+
+        self.overlay = ScreenOverlayHUD()
+        self._mouse_takeover_timer = QTimer(self)
+        self._mouse_takeover_timer.setInterval(150)
+        self._mouse_takeover_timer.timeout.connect(self._poll_human_mouse_takeover)
 
         self.speaker = VoiceSpeaker(
             enabled=True,
@@ -317,6 +336,9 @@ class RivoMainWindow(QMainWindow):
             permissions=permissions,
             on_event=self._handle_agent_event_from_worker,
         )
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.set_state_callback(self.handoff_bridge.state_changed.emit)
 
     def _close_runtime(self) -> None:
         for key in ("browser", "fs_index", "store", "memory", "kb"):
@@ -338,6 +360,8 @@ class RivoMainWindow(QMainWindow):
         self.hud.mute_toggled.connect(self._on_mute_toggled)
         self.hud.open_window_requested.connect(self._bring_to_front)
         self.hud.approval_decided.connect(self._resolve_approval)
+        self.hud.takeover_requested.connect(self._on_takeover_requested)
+        self.hud.resume_requested.connect(self._on_resume_requested)
 
     def _init_shortcuts(self) -> None:
         talk_shortcut = QShortcut(QKeySequence("Ctrl+Space"), self)
@@ -735,14 +759,64 @@ class RivoMainWindow(QMainWindow):
         self.mute_btn.setText("Voice: On" if new_enabled else "Voice: Muted")
         self.hud.set_muted(not new_enabled)
 
+    def _on_handoff_state_changed(self, state_str: str, reason: str) -> None:
+        state: HandoffState = state_str  # type: ignore[assignment]
+        self.overlay.set_handoff_state(state, reason)
+        if state == "agent_acting":
+            if not self._mouse_takeover_timer.isActive():
+                self._mouse_takeover_timer.start()
+            self.hud.set_voice_state("acting", reason or "Rivo is controlling the computer…")
+            self.status_label.setText(f"Acting • Model: {self._rt['model']}")
+        elif state == "paused_human":
+            self._mouse_takeover_timer.stop()
+            play_sound_cue("handoff")
+            self.hud.set_voice_state("human_control", reason or "You have control.")
+            self.status_label.setText(f"Paused (Your Control) • Model: {self._rt['model']}")
+            self.monitor_view.append(
+                "<div style='color:#34d399; font-size:12px; margin:4px 0;'>"
+                f"<b>[HANDOFF → USER]</b> {html.escape(reason or 'User took control')}</div>"
+            )
+        elif state == "waiting_approval":
+            self._mouse_takeover_timer.stop()
+        elif state in {"idle", "cancelled"}:
+            self._mouse_takeover_timer.stop()
+
+    def _poll_human_mouse_takeover(self) -> None:
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is None or not handoff.is_acting():
+            self._mouse_takeover_timer.stop()
+            return
+        pos = QCursor.pos()
+        handoff.check_human_mouse_takeover(float(pos.x()), float(pos.y()))
+
+    def _on_takeover_requested(self) -> None:
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.human_takeover("User clicked Take Over — you have control")
+
+    def _on_resume_requested(self) -> None:
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            play_sound_cue("start")
+            handoff.resume_agent_control()
+
     def _on_interrupt(self) -> None:
-        """Immediate Skydive-style barge-in: silence TTS and stop active listening."""
+        """Immediate Skydive barge-in: silence TTS, stop listening, or take back computer control."""
         self.speaker.stop()
         if self._voice_worker is not None and self._voice_worker.isRunning():
             self._voice_worker.cancel_immediately()
             self._set_listening_ui(False)
             self.hud.set_voice_state("idle", "Interrupted.")
             self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+            return
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            if handoff.is_acting():
+                handoff.human_takeover("Pressed Esc — you have control")
+                return
+            if handoff.is_paused():
+                handoff.cancel("Cancelled via Esc")
+                return
 
     def _on_talk_toggled(self) -> None:
         # Barge-in: clicking Talk while Rivo is speaking immediately silences it
@@ -754,12 +828,12 @@ class RivoMainWindow(QMainWindow):
             self.talk_btn.setText("Finishing…")
             return
 
-        if self._worker is not None and self._worker.isRunning() and not self._pending_approval:
-            self.hud.set_voice_state("thinking", "Wait for current task or approve action.")
-            return
-
+        # SkyDive live voice: listening works EVEN while Rivo is actively running (for live redirects/handoff!)
+        play_sound_cue("start")
         self._set_listening_ui(True)
-        self.hud.set_voice_state("listening", "Listening… speak now")
+        task_active = self._worker is not None and self._worker.isRunning()
+        hint = "Listening… say a live redirect, 'pause', or 'continue'" if task_active else "Listening… speak now"
+        self.hud.set_voice_state("listening", hint)
         self.status_label.setText(f"Listening ({self.recognizer.locale})…")
 
         self._voice_worker = VoiceListenerWorker(
@@ -812,6 +886,28 @@ class RivoMainWindow(QMainWindow):
                 "approval",
                 f"Heard '{cleaned}' — say 'approve' or 'deny', or click a button.",
             )
+            return
+
+        # SkyDive mid-action voice handoff & live steering while Rivo is running
+        task_active = self._worker is not None and self._worker.isRunning()
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if task_active and handoff is not None:
+            hcmd = detect_handoff_command(cleaned)
+            if hcmd == "takeover":
+                handoff.human_takeover(f"Spoken '{cleaned}' — you have control")
+                return
+            if hcmd == "resume":
+                play_sound_cue("start")
+                handoff.resume_agent_control()
+                return
+            if hcmd == "cancel":
+                handoff.cancel(f"Cancelled via voice ('{cleaned}')")
+                self.hud.set_voice_state("idle", "Task cancelled.")
+                return
+            # Any other spoken phrase while Rivo is acting becomes a live mid-action redirect!
+            handoff.inject_redirect(cleaned)
+            play_sound_cue("end")
+            self.hud.set_voice_state("acting", f"Redirecting: {cleaned}")
             return
 
         if is_stop_command(cleaned):
@@ -930,6 +1026,24 @@ class RivoMainWindow(QMainWindow):
                 f"<pre style='margin:0; font-family:Menlo,Monaco,monospace; font-size:11px; color:#cbd5e1;'>{body}</pre>"
                 "</div>"
             )
+        elif etype == "overlay_highlight":
+            play_sound_cue("click")
+            self.overlay.show_target(
+                x=float(event.get("x", 0)),
+                y=float(event.get("y", 0)),
+                width=float(event.get("width", 0)),
+                height=float(event.get("height", 0)),
+                label=str(event.get("label", "")),
+                color=str(event.get("color", "#38bdf8")),
+                duration_ms=int(event.get("duration_ms", 3200)),
+            )
+        elif etype == "redirect":
+            instr = html.escape(str(event.get("instruction", "")))
+            self.monitor_view.append(
+                "<div style='background:#1e1633; border-left:3px solid #a855f7; "
+                "border-radius:6px; padding:6px 10px; margin:6px 0; color:#e9d5ff; font-size:12px;'>"
+                f"<b>[LIVE VOICE REDIRECT]</b> {instr}</div>"
+            )
         elif etype == "metrics":
             ptok = event.get("prompt_tokens", 0)
             etok = event.get("eval_tokens", 0)
@@ -982,6 +1096,10 @@ class RivoMainWindow(QMainWindow):
     def _on_approval_requested(self, tool_name: str, args_json: str) -> None:
         self._pending_approval = True
         self._pending_tool_name = tool_name
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.enter_approval_wait(tool_name)
+        play_sound_cue("approve")
         self.approval_status.setText(f"APPROVAL REQUIRED: {tool_name}")
         self.approval_details.setPlainText(f"Tool: {tool_name}\n\nArguments:\n{args_json}")
         self.approve_btn.setEnabled(True)
@@ -1015,6 +1133,9 @@ class RivoMainWindow(QMainWindow):
         self.deny_btn.setEnabled(False)
         self.tabs.setCurrentIndex(0)
         self.hud.set_voice_state("thinking", f"Action {label.lower()}.")
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.exit_approval_wait()
         self.approval_bridge.resolve(approved)
 
     def _on_approval_mode_changed(self, label: str) -> None:
@@ -1224,6 +1345,11 @@ class RivoMainWindow(QMainWindow):
         self.settings_info.setPlainText("\n".join(lines))
 
     def closeEvent(self, event: Any) -> None:
+        self._mouse_takeover_timer.stop()
+        self.overlay.close()
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.cancel("Window closed")
         self.speaker.close()
         if self._voice_worker is not None and self._voice_worker.isRunning():
             self._voice_worker.cancel_immediately()
