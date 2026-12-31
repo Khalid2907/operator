@@ -90,3 +90,11 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 3. **Multi-Turn Memory & Context Compaction (`app/agent/context.py`):** Added bounded `ConversationBuffer` (`max_turns=6`, resettable via UI `Clear` / CLI `clear`) and `compact_tool_outcome()` to prevent large JSON tool outputs from blowing up the 4B KV cache.
 4. **Argument Auto-Repair, Dynamic Replanning & Hybrid Grounding:** Added safe single-field alias auto-repair (`app→app_name`, `file→path`, etc.) + concise 1-line validation errors in `ToolRegistry`, `Planner.replan()` triggered once on recoverable multi-step failures, 3-tier Retina-scaled `ground_ui_target` (`AX → Vision fast OCR → VLM`), and real token/speed telemetry in SQLite `TaskStore` and the PySide6 Execution Monitor.
 
+---
+
+## 2026-12-31 — OpenAI SkyDive-Inspired Voice & Computer Handoff System
+
+- **Research & Architecture (`docs/computer_use/SKYDIVE_HANDOFF_ARCHITECTURE.md`):** Researched OpenAI Skydive (Software Applications Inc. "Sky" acquisition: live visual/audio co-piloting, seamless human↔agent takeover, mid-action voice redirection, visual overlays/annotations) and mapped every core UX pillar into a 100%-local Apple Silicon implementation.
+- **Handoff & Live Steering (`app/computer/handoff.py`, `app/voice/commands.py`, `app/agent/orchestrator.py`):** Added thread-safe `HandoffController` (`agent_acting` / `paused_human` / `waiting_approval` / `cancelled`), physical mouse takeover detection (`QCursor.pos()` delta with agent-move grace window), bilingual spoken handoff commands (`take over`/`pause`/`continue`/`cancel`/`استنى`/`كمل`/`الغي`), live `[LIVE VOICE REDIRECT]` mid-action steering with dynamic tool re-routing, and automatic frontmost-window context injection at task start.
+- **Screen Overlay & Voice Clicking (`app/ui/screen_overlay.py`, `app/ui/voice_hud.py`, `app/ui/window.py`, `app/tools/computer.py`):** Built click-through transparent `ScreenOverlayHUD` (glowing control border, animated target ring/box, floating captions), `click_on_screen` (3-tier ground → highlight → AX/coordinate click), `annotate_screen` (visual guidance without clicking), `Take Over`/`Hand Back`/`Redirect` HUD buttons, and non-blocking macOS sound cues.
+

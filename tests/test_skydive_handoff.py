@@ -1,0 +1,225 @@
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from app.agent.orchestrator import Orchestrator
+from app.computer.controllers import BrowserController, DesktopController
+from app.computer.fs_index import FilesystemIndex
+from app.computer.handoff import HandoffController
+from app.computer.native import NativeError
+from app.computer.perception import PerceptionEngine
+from app.security.permissions import PermissionChecker
+from app.tools.computer import register_computer_tools
+from app.tools.registry import ToolRegistry
+from app.voice.commands import detect_handoff_command
+
+
+class _SkyDiveMockNative:
+    def __init__(self, *, ax_available: bool = True) -> None:
+        self.ax_available = ax_available
+        self.pressed_ids: list[str] = []
+        self.clicked_coords: list[tuple[float, float]] = []
+
+    def call(
+        self,
+        command: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        p = params or {}
+        if command == "status":
+            return {"ok": True, "display": {"scale": 2.0, "width_points": 1710, "height_points": 1112}}
+        if command == "frontmost":
+            return {
+                "ok": True,
+                "app": {"name": "Notes", "pid": 42, "active": True},
+                "window_title": "Project Plan",
+            }
+        if command == "activate":
+            return {"ok": True, "frontmost": {"name": p.get("app", "Notes")}}
+        if command == "find":
+            if not self.ax_available:
+                raise NativeError("Accessibility permission required.", code="permission_required")
+            return {
+                "ok": True,
+                "matches": [
+                    {
+                        "id": "w0.1.3",
+                        "role": "AXButton",
+                        "title": p.get("query", "Save"),
+                        "frame": {"x": 300, "y": 120, "width": 90, "height": 32},
+                        "actions": ["AXPress"],
+                    }
+                ],
+            }
+        if command == "press":
+            self.pressed_ids.append(str(p.get("id", "")))
+            return {"ok": True, "action": "AXPress", "element": {"id": p.get("id")}}
+        if command == "click":
+            self.clicked_coords.append((float(p["x"]), float(p["y"])))
+            return {"ok": True, "x": p["x"], "y": p["y"]}
+        raise NativeError(f"Unsupported mock command: {command}")
+
+
+class _RedirectAwareLLM:
+    model = "fake-skydive-4b"
+
+    def __init__(self, handoff: HandoffController) -> None:
+        self.handoff = handoff
+        self.step = 0
+        self.seen_redirect = False
+        self.seen_frontmost_context = False
+
+    def chat_messages(self, messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        self.step += 1
+        joined = "\n".join(str(m.get("content", "")) for m in messages)
+        if "Live desktop focus right now: App=Notes | Window: Project Plan" in joined:
+            self.seen_frontmost_context = True
+        if not self.seen_redirect and "[LIVE VOICE REDIRECT]: Actually highlight the button instead of clicking" in joined:
+            self.seen_redirect = True
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": "annotate_screen",
+                            "arguments": {"label": "Here is the Save button", "x": 345, "y": 136},
+                        }
+                    }
+                ],
+            }
+        if self.step == 1:
+            # Simulate user speaking a live mid-action redirection during step 1
+            self.handoff.inject_redirect("Actually highlight the button instead of clicking")
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "get_active_window", "arguments": {}}}],
+            }
+        return {"role": "assistant", "content": "Highlighted the Save button per your live redirect."}
+
+
+class TestSkyDiveVoiceHandoff(unittest.TestCase):
+    def test_bilingual_handoff_voice_commands(self) -> None:
+        self.assertEqual(detect_handoff_command("take over"), "takeover")
+        self.assertEqual(detect_handoff_command("Pause please"), "takeover")
+        self.assertEqual(detect_handoff_command("استنى"), "takeover")
+        self.assertEqual(detect_handoff_command("continue"), "resume")
+        self.assertEqual(detect_handoff_command("your turn"), "resume")
+        self.assertEqual(detect_handoff_command("كمل"), "resume")
+        self.assertEqual(detect_handoff_command("cancel task"), "cancel")
+        self.assertEqual(detect_handoff_command("الغي"), "cancel")
+        self.assertIsNone(detect_handoff_command("actually put the legend on the right side of the chart"))
+
+    def test_mouse_takeover_ignores_agent_moves_and_detects_human_move(self) -> None:
+        transitions: list[tuple[str, str]] = []
+        hc = HandoffController(
+            on_state_change=lambda st, r: transitions.append((st, r)),
+            mouse_takeover_px=50.0,
+            agent_move_grace_s=0.05,
+        )
+        hc.begin_agent_control("Click button")
+        self.assertEqual(hc.state, "agent_acting")
+
+        # Rivo's own cursor move within grace window must NOT trigger takeover
+        hc.mark_agent_cursor_move(400, 300)
+        self.assertFalse(hc.check_human_mouse_takeover(405, 302))
+        self.assertEqual(hc.state, "agent_acting")
+
+        # After grace period, a large physical human mouse move pauses Rivo immediately
+        time.sleep(0.06)
+        self.assertTrue(hc.check_human_mouse_takeover(520, 300))
+        self.assertEqual(hc.state, "paused_human")
+
+        # Hand back resumes cleanly
+        self.assertTrue(hc.resume_agent_control("Continue now"))
+        self.assertEqual(hc.state, "agent_acting")
+        self.assertEqual(hc.pop_redirects(), ["Continue now"])
+
+    def test_threaded_pause_and_resume_handoff(self) -> None:
+        hc = HandoffController()
+        hc.begin_agent_control("Demo")
+        hc.human_takeover("User typing password")
+
+        resumed_ok: list[bool] = []
+
+        def _worker() -> None:
+            resumed_ok.append(hc.wait_if_paused(timeout_s=5.0))
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        time.sleep(0.08)
+        self.assertTrue(t.is_alive())  # cleanly blocked while human has control
+
+        hc.resume_agent_control()
+        t.join(timeout=2.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(resumed_ok, [True])
+
+    def test_click_on_screen_annotate_and_live_mid_action_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "workspace"
+            ws.mkdir()
+
+            native = _SkyDiveMockNative(ax_available=True)
+            perception = PerceptionEngine(ws, native=native)
+            desktop = DesktopController(native=native)
+            browser = BrowserController(ws, headless=True)
+            fs_index = FilesystemIndex(root / "rivo.db", authorized_roots=[ws])
+            handoff = HandoffController()
+            overlay_events: list[dict[str, Any]] = []
+            agent_events: list[dict[str, Any]] = []
+
+            try:
+                reg = ToolRegistry()
+                register_computer_tools(
+                    reg,
+                    workspace_root=ws,
+                    perception=perception,
+                    desktop=desktop,
+                    browser=browser,
+                    fs_index=fs_index,
+                    handoff=handoff,
+                    on_overlay=lambda ev: overlay_events.append(ev),
+                )
+                perms = PermissionChecker(mode="autonomous")
+
+                # 1. click_on_screen grounds via AX, emits overlay highlight, marks cursor, presses AXPress
+                click_out = reg.execute("click_on_screen", {"target": "Save", "app_name": "Notes"}, perms)
+                self.assertTrue(click_out["ok"])
+                self.assertEqual(click_out["result"]["method"], "accessibility")
+                self.assertEqual(native.pressed_ids, ["w0.1.3"])
+                self.assertEqual(len(overlay_events), 1)
+                self.assertEqual(overlay_events[0]["label"], "Clicking 'Save'")
+
+                # 2. Orchestrator captures live frontmost window AND obeys live mid-action voice redirect
+                llm = _RedirectAwareLLM(handoff)
+                orch = Orchestrator(
+                    client=llm,
+                    registry=reg,
+                    permissions=perms,
+                    system_prompt="You are Rivo.",
+                    handoff=handoff,
+                    perception=perception,
+                    on_event=lambda ev: agent_events.append(ev),
+                )
+                reply = orch.run("Click the Save button in Notes")
+                self.assertIn("Highlighted", reply)
+                self.assertTrue(llm.seen_frontmost_context)
+                self.assertTrue(llm.seen_redirect)
+                self.assertEqual(handoff.state, "idle")
+                self.assertTrue(any(e.get("type") == "redirect" for e in agent_events))
+                self.assertTrue(any(ev.get("label") == "Here is the Save button" for ev in overlay_events))
+            finally:
+                browser.close()
+                fs_index.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
