@@ -62,6 +62,12 @@ class VoicePreferencesStore:
         "locale": "en-US",
         "voice": "Samantha",
         "rate_wpm": 195,
+        "appearance": "dark",
+        "reduced_motion": False,
+        "notifications_enabled": True,
+        "model_routing": "pinned",
+        "max_steps": 14,
+        "autonomy_mode": "balanced",
     }
 
     def __init__(self, path: Path) -> None:

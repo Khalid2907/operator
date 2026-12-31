@@ -85,6 +85,30 @@ class TaskStore:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tools_json TEXT NOT NULL DEFAULT '[]',
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            )
+            """
+        )
         self._conn.commit()
 
     def start_task(
@@ -271,6 +295,113 @@ class TaskStore:
         )
         self._conn.commit()
         return cur.rowcount
+
+    # --- Persistent Conversations (for Desktop Sidebar History) ---
+
+    def create_conversation(self, title: str = "New Conversation") -> int:
+        now = _utc_now_iso()
+        cur = self._conn.execute(
+            "INSERT INTO conversations (title, created_at, updated_at) VALUES (?, ?, ?)",
+            (title.strip()[:120] or "New Conversation", now, now),
+        )
+        self._conn.commit()
+        if cur.lastrowid is None:
+            raise RuntimeError("Failed to create conversation.")
+        return cur.lastrowid
+
+    def list_conversations(self, *, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        q = query.strip()
+        if q:
+            like = f"%{q}%"
+            rows = self._conn.execute(
+                """
+                SELECT DISTINCT c.id, c.title, c.created_at, c.updated_at,
+                       (SELECT COUNT(*) FROM conversation_messages m WHERE m.conversation_id = c.id) AS message_count
+                FROM conversations c
+                LEFT JOIN conversation_messages m ON m.conversation_id = c.id
+                WHERE c.title LIKE ? OR m.content LIKE ?
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (like, like, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT c.id, c.title, c.created_at, c.updated_at,
+                       (SELECT COUNT(*) FROM conversation_messages m WHERE m.conversation_id = c.id) AS message_count
+                FROM conversations c
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def rename_conversation(self, conversation_id: int, new_title: str) -> None:
+        clean = new_title.strip()[:120]
+        if not clean:
+            return
+        self._conn.execute(
+            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+            (clean, _utc_now_iso(), conversation_id),
+        )
+        self._conn.commit()
+
+    def delete_conversation(self, conversation_id: int) -> None:
+        self._conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+        self._conn.commit()
+
+    def append_conversation_message(
+        self,
+        conversation_id: int,
+        role: str,
+        content: str,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        attachments: list[str] | None = None,
+    ) -> int:
+        now = _utc_now_iso()
+        cur = self._conn.execute(
+            """
+            INSERT INTO conversation_messages (
+                conversation_id, role, content, tools_json, attachments_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                conversation_id,
+                role,
+                content,
+                json.dumps(tools or [], ensure_ascii=False, default=str),
+                json.dumps(attachments or [], ensure_ascii=False),
+                now,
+            ),
+        )
+        self._conn.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (now, conversation_id),
+        )
+        self._conn.commit()
+        return int(cur.lastrowid or 0)
+
+    def get_conversation_messages(self, conversation_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, conversation_id, role, content, tools_json, attachments_json, created_at
+            FROM conversation_messages
+            WHERE conversation_id = ?
+            ORDER BY id ASC
+            """,
+            (conversation_id,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["tools"] = json.loads(d.pop("tools_json") or "[]")
+            d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
+            out.append(d)
+        return out
 
     def close(self) -> None:
         self._conn.close()
