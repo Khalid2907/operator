@@ -16,24 +16,46 @@ from app.ui.theme import APP_ICON_SVG, VOICE_STATE_COLORS, RivoTokens, render_sv
 
 STATE_COLORS: dict[str, str] = dict(VOICE_STATE_COLORS)
 
+# Canonical 8 voice states plus legacy aliases mapped cleanly
+VOICE_STATE_TITLES: dict[str, str] = {
+    "idle": "IDLE • Ready",
+    "listening": "LISTENING • Speak now…",
+    "transcribing": "TRANSCRIBING • Capturing speech…",
+    "understanding": "UNDERSTANDING • Planning response…",
+    "executing": "EXECUTING • Controlling tools…",
+    "thinking": "UNDERSTANDING • Reasoning…",
+    "acting": "EXECUTING • Esc or mouse move to take over",
+    "human_control": "YOU HAVE CONTROL • Say 'continue' or click Hand Back",
+    "speaking": "SPEAKING • Click Talk or Esc to interrupt",
+    "interrupted": "INTERRUPTED • Ready for next instruction",
+    "approval": "WAITING APPROVAL • Say approve/deny or click",
+    "error": "ERROR • Check microphone or permissions",
+}
+
 
 class VoiceVisualizerWidget(QWidget):
-    """Animated state orb + 7-bar reactive microphone waveform (Skydive/Freefall vibe)."""
+    """Reactive 8-state status orb + 7-bar audio waveform connected to real mic RMS."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, compact: bool = False) -> None:
         super().__init__(parent)
-        self.setFixedSize(68, 36)
+        self._compact = compact
+        self.setFixedSize(56 if compact else 68, 28 if compact else 36)
         self._state = "idle"
         self._rms = 0.0
         self._phase = 0.0
+        self._reduced_motion = False
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(45)
 
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self.update()
+
     def set_state(self, state: str) -> None:
         self._state = state if state in STATE_COLORS else "idle"
-        if self._state != "listening":
+        if self._state not in {"listening", "transcribing"}:
             self._rms = 0.0
         self.update()
 
@@ -42,49 +64,66 @@ class VoiceVisualizerWidget(QWidget):
         self.update()
 
     def _tick(self) -> None:
+        if self._reduced_motion:
+            return
         self._phase = (self._phase + 0.18) % (math.tau * 10)
-        if self._state in {"listening", "thinking", "acting", "speaking", "approval"}:
+        if self._state in {
+            "listening",
+            "transcribing",
+            "understanding",
+            "executing",
+            "thinking",
+            "acting",
+            "speaking",
+            "approval",
+        }:
             self.update()
 
     def paintEvent(self, _event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        base = QColor(STATE_COLORS.get(self._state, "#3b82f6"))
+        base = QColor(STATE_COLORS.get(self._state, RivoTokens.FLOW_CYAN))
+        cy = self.height() / 2.0
+        cx = 13.0 if self._compact else 16.0
+        is_mic_live = self._state in {"listening", "transcribing"}
 
-        # Glowing status orb on the left
-        pulse = 0.5 + 0.5 * math.sin(self._phase)
+        # Status orb with subtle halo (zero fake bounce when idle/interrupted/error)
+        pulse = 0.5 if self._reduced_motion else (0.5 + 0.5 * math.sin(self._phase))
         glow = QColor(base)
-        glow.setAlpha(int(65 + 75 * (self._rms if self._state == "listening" else pulse)))
+        glow_alpha = int(50 + 85 * (self._rms if is_mic_live else (pulse if self._state != "idle" else 0.15)))
+        glow.setAlpha(glow_alpha)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
-        orb_r = 12 + (2.5 * self._rms if self._state == "listening" else 1.5 * pulse)
-        painter.drawEllipse(
-            int(16 - orb_r), int(18 - orb_r), int(orb_r * 2), int(orb_r * 2)
-        )
+        base_r = 9.0 if self._compact else 11.5
+        orb_r = base_r + (2.5 * self._rms if is_mic_live else (1.2 * pulse if self._state != "idle" else 0.0))
+        painter.drawEllipse(int(cx - orb_r), int(cy - orb_r), int(orb_r * 2), int(orb_r * 2))
 
+        core_r = 5.5 if self._compact else 7.0
         painter.setBrush(base)
-        painter.drawEllipse(9, 11, 14, 14)
+        painter.drawEllipse(int(cx - core_r), int(cy - core_r), int(core_r * 2), int(core_r * 2))
 
-        # 7 animated audio bars on the right
-        bar_x0 = 32
-        bar_w = 3
+        # 7 reactive bars driven by actual mic RMS (when listening/transcribing) or subtle state pulse
+        bar_x0 = 26 if self._compact else 32
+        bar_w = 2 if self._compact else 3
         gap = 2
+        max_h = 16 if self._compact else 22
         for i in range(7):
-            wave = abs(math.sin(self._phase * 1.4 + i * 0.7))
-            if self._state == "listening":
-                energy = max(0.18, min(1.0, self._rms * 1.25 * (0.55 + 0.65 * wave)))
+            wave = 0.55 if self._reduced_motion else abs(math.sin(self._phase * 1.4 + i * 0.7))
+            if is_mic_live:
+                # Directly driven by real mic RMS — stays flat when room is silent
+                energy = max(0.14, min(1.0, self._rms * 1.35 * (0.55 + 0.65 * wave)))
             elif self._state == "speaking":
-                energy = 0.25 + 0.65 * wave
-            elif self._state in {"thinking", "acting", "approval"}:
-                energy = 0.18 + 0.35 * wave
+                energy = 0.25 + 0.60 * wave
+            elif self._state in {"understanding", "executing", "thinking", "acting", "approval"}:
+                energy = 0.18 + 0.30 * wave
             else:
-                energy = 0.16
-            bar_h = max(4, int(energy * 22))
+                energy = 0.14
+            bar_h = max(3, int(energy * max_h))
             x = bar_x0 + i * (bar_w + gap)
-            y = int(18 - bar_h / 2)
+            y = int(cy - bar_h / 2)
             bar_color = QColor(base)
-            bar_color.setAlpha(220 if self._state != "idle" else 120)
+            bar_color.setAlpha(220 if self._state not in {"idle", "interrupted"} else 110)
             painter.setBrush(bar_color)
             painter.drawRoundedRect(x, y, bar_w, bar_h, 1.5, 1.5)
 
@@ -92,7 +131,7 @@ class VoiceVisualizerWidget(QWidget):
 
 
 class FloatingVoiceHUD(QWidget):
-    """Always-on-top Skydive-style floating voice & computer-handoff companion pill."""
+    """Always-on-top SkyDive-style floating voice & computer-handoff companion pill."""
 
     talk_toggled = Signal()
     stop_requested = Signal()
@@ -121,6 +160,9 @@ class FloatingVoiceHUD(QWidget):
         self._build_ui()
         self._position_bottom_center()
 
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self.visualizer.set_reduced_motion(enabled)
+
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -130,7 +172,7 @@ class FloatingVoiceHUD(QWidget):
         self.pill.setStyleSheet(
             f"""
             QFrame#voicePill {{
-                background-color: rgba(13, 17, 24, 244);
+                background-color: rgba(13, 17, 24, 246);
                 border: 1px solid {RivoTokens.BORDER_STRONG};
                 border-radius: 28px;
             }}
@@ -152,7 +194,7 @@ class FloatingVoiceHUD(QWidget):
             QFrame#voicePill QPushButton#talkBtn {{
                 background-color: {RivoTokens.SIGNAL_MINT};
                 border: none;
-                color: #041A13;
+                color: #031912;
             }}
             QFrame#voicePill QPushButton#talkBtn:hover {{ background-color: {RivoTokens.SIGNAL_MINT_BRIGHT}; }}
             QFrame#voicePill QPushButton#approveBtn {{
@@ -170,13 +212,11 @@ class FloatingVoiceHUD(QWidget):
                 border: none;
                 color: #1A1202;
             }}
-            QFrame#voicePill QPushButton#takeoverBtn:hover {{ background-color: #FBBF24; }}
             QFrame#voicePill QPushButton#resumeBtn {{
                 background-color: {RivoTokens.DEEP_FOCUS};
                 border: none;
                 color: #ffffff;
             }}
-            QFrame#voicePill QPushButton#resumeBtn:hover {{ background-color: #4F46E5; }}
             """
         )
 
@@ -194,9 +234,11 @@ class FloatingVoiceHUD(QWidget):
 
         text_col = QVBoxLayout()
         text_col.setSpacing(1)
-        self.state_label = QLabel("RIVO • READY")
-        self.state_label.setStyleSheet(f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; color: {RivoTokens.FLOW_CYAN};")
-        self.transcript_label = QLabel('Say "Hey Rivo" or press Ctrl+Space…')
+        self.state_label = QLabel("IDLE • Ready")
+        self.state_label.setStyleSheet(
+            f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; color: {RivoTokens.FLOW_CYAN};"
+        )
+        self.transcript_label = QLabel('Speak naturally or press Ctrl+Space…')
         self.transcript_label.setStyleSheet(f"font-size: 13px; color: {RivoTokens.TEXT_PRIMARY};")
         self.transcript_label.setMinimumWidth(260)
         self.transcript_label.setMaximumWidth(380)
@@ -204,7 +246,6 @@ class FloatingVoiceHUD(QWidget):
         text_col.addWidget(self.transcript_label)
         row.addLayout(text_col, stretch=1)
 
-        # Inline approval buttons
         self.approve_btn = QPushButton("Approve")
         self.approve_btn.setObjectName("approveBtn")
         self.approve_btn.setVisible(False)
@@ -215,7 +256,6 @@ class FloatingVoiceHUD(QWidget):
         self.deny_btn.setVisible(False)
         self.deny_btn.clicked.connect(lambda: self.approval_decided.emit(False))
 
-        # SkyDive computer handoff buttons (Take Over <-> Hand Back)
         self.takeover_btn = QPushButton("Take Over")
         self.takeover_btn.setObjectName("takeoverBtn")
         self.takeover_btn.setToolTip("Pause Rivo immediately and take back mouse & keyboard control (Esc)")
@@ -228,7 +268,7 @@ class FloatingVoiceHUD(QWidget):
         self.resume_btn.setVisible(False)
         self.resume_btn.clicked.connect(self.resume_requested.emit)
 
-        self.cancel_btn = QPushButton("Stop Task")
+        self.cancel_btn = QPushButton("Stop")
         self.cancel_btn.setObjectName("denyBtn")
         self.cancel_btn.setToolTip("Cancel the active or paused task cleanly")
         self.cancel_btn.setVisible(False)
@@ -242,7 +282,7 @@ class FloatingVoiceHUD(QWidget):
         self.mute_btn = QPushButton("Voice On")
         self.mute_btn.clicked.connect(self.mute_toggled.emit)
 
-        self.expand_btn = QPushButton("Panel")
+        self.expand_btn = QPushButton("Open")
         self.expand_btn.clicked.connect(self.open_window_requested.emit)
 
         row.addWidget(self.approve_btn)
@@ -269,30 +309,21 @@ class FloatingVoiceHUD(QWidget):
 
     def set_voice_state(self, state: str, subtitle: str = "") -> None:
         self.visualizer.set_state(state)
-        self._listening = state == "listening"
-        titles = {
-            "idle": "Rivo • Ready",
-            "listening": "LISTENING • Speak command or live redirect…",
-            "thinking": "RIVO ACTING • Move mouse or say 'pause' to take over",
-            "acting": "RIVO ACTING • Click Talk to redirect live • Esc to take over",
-            "human_control": "YOU HAVE CONTROL • Say 'continue' or click Hand Back",
-            "speaking": "SPEAKING • Click Talk or Esc to interrupt",
-            "approval": "APPROVAL REQUIRED • Say approve/deny or click",
-            "error": "VOICE ERROR",
-        }
-        self.state_label.setText(titles.get(state, "Rivo"))
-        color = STATE_COLORS.get(state, "#93c5fd")
-        self.state_label.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {color};")
+        self._listening = state in {"listening", "transcribing"}
+        self.state_label.setText(VOICE_STATE_TITLES.get(state, "Rivo"))
+        color = STATE_COLORS.get(state, RivoTokens.FLOW_CYAN)
+        self.state_label.setStyleSheet(f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.5px; color: {color};")
         if subtitle:
             trimmed = subtitle if len(subtitle) <= 68 else subtitle[:65] + "…"
             self.transcript_label.setText(trimmed)
 
-        self.talk_btn.setText("Stop" if self._listening else ("Redirect" if state in {"thinking", "acting"} else "Talk"))
+        working = state in {"understanding", "executing", "thinking", "acting"}
+        self.talk_btn.setText("Stop Mic" if self._listening else ("Redirect" if working else "Talk"))
         self.approve_btn.setVisible(state == "approval")
         self.deny_btn.setVisible(state == "approval")
-        self.takeover_btn.setVisible(state in {"thinking", "acting"})
+        self.takeover_btn.setVisible(working)
         self.resume_btn.setVisible(state == "human_control")
-        self.cancel_btn.setVisible(state in {"thinking", "acting", "human_control"})
+        self.cancel_btn.setVisible(working or state == "human_control")
         self.adjustSize()
 
     def set_level(self, rms: float) -> None:

@@ -1,0 +1,437 @@
+"""Reusable Rivo Design System Components (Badges, Messages, Voice Bar, Inline Approval)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.ui.markdown_render import extract_code_blocks, markdown_to_html
+from app.ui.theme import (
+    MARK_SVG,
+    VOICE_STATE_COLORS,
+    RivoTokens,
+    get_palette,
+    make_glyph_icon,
+    render_svg_pixmap,
+)
+from app.ui.voice_hud import VOICE_STATE_TITLES, VoiceVisualizerWidget
+
+
+class StatusBadge(QLabel):
+    """Semantic status pill for tasks, verification, permissions, and voice state."""
+
+    # High-contrast badges readable on BOTH Obsidian Dark and Porcelain Light surfaces
+    _STYLES: dict[str, tuple[str, str, str]] = {
+        "pending": ("rgba(100,116,139,0.16)", "#64748B", "rgba(100,116,139,0.34)"),
+        "running": ("rgba(79,70,229,0.16)", "#6366F1", "rgba(79,70,229,0.38)"),
+        "completed": ("rgba(16,185,129,0.16)", "#10B981", "rgba(16,185,129,0.38)"),
+        "verified": ("rgba(16,185,129,0.16)", "#10B981", "rgba(16,185,129,0.38)"),
+        "ready": ("rgba(16,185,129,0.16)", "#10B981", "rgba(16,185,129,0.38)"),
+        "failed": ("rgba(225,29,72,0.15)", "#F43F5E", "rgba(225,29,72,0.38)"),
+        "error": ("rgba(225,29,72,0.15)", "#F43F5E", "rgba(225,29,72,0.38)"),
+        "waiting_approval": ("rgba(217,119,6,0.16)", "#D97706", "rgba(217,119,6,0.40)"),
+        "paused": ("rgba(217,119,6,0.16)", "#D97706", "rgba(217,119,6,0.40)"),
+        "cancelled": ("rgba(100,116,139,0.15)", "#64748B", "rgba(100,116,139,0.32)"),
+        "interrupted": ("rgba(217,119,6,0.15)", "#D97706", "rgba(217,119,6,0.35)"),
+        "max_steps": ("rgba(217,119,6,0.15)", "#D97706", "rgba(217,119,6,0.35)"),
+    }
+
+    def __init__(self, status: str = "pending", label: str | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_status(status, label)
+
+    def set_status(self, status: str, label: str | None = None) -> None:
+        key = status.strip().lower().replace(" ", "_")
+        bg, fg, bd = self._STYLES.get(key, self._STYLES["pending"])
+        text = label if label is not None else status.replace("_", " ").title()
+        self.setText(text)
+        self.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
+        )
+
+
+class EmptyStateWidget(QFrame):
+    """Calm, minimal empty state with optional action button."""
+
+    action_triggered = Signal()
+
+    def __init__(
+        self,
+        title: str,
+        subtitle: str,
+        *,
+        action_label: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("subtleCard")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(6)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        t = QLabel(title)
+        t.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        t.setStyleSheet("font-size: 14px; font-weight: 600;")
+        s = QLabel(subtitle)
+        s.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        s.setWordWrap(True)
+        s.setStyleSheet(f"font-size: 12.5px; color: {RivoTokens.TEXT_SECONDARY};")
+        lay.addWidget(t)
+        lay.addWidget(s)
+
+        if action_label:
+            btn = QPushButton(action_label)
+            btn.setObjectName("secondaryBtn")
+            btn.clicked.connect(self.action_triggered.emit)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            lay.addSpacing(6)
+            lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+
+class VoiceActivityBar(QFrame):
+    """Integrated workspace voice strip driven strictly by real backend voice & agent states."""
+
+    talk_clicked = Signal()
+    mute_clicked = Signal()
+    stop_speaking_clicked = Signal()
+    cancel_task_clicked = Signal()
+    audio_settings_clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("voiceStrip")
+        self.setFixedHeight(44)
+        self._state = "idle"
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 4, 12, 4)
+        row.setSpacing(10)
+
+        self.visualizer = VoiceVisualizerWidget(compact=True)
+        row.addWidget(self.visualizer)
+
+        self.state_badge = QLabel("IDLE")
+        self.state_badge.setStyleSheet(
+            f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px; color: {RivoTokens.FLOW_CYAN};"
+        )
+        row.addWidget(self.state_badge)
+
+        self.transcript_lbl = QLabel("Always-on voice ready — speak naturally or press Ctrl+Space")
+        self.transcript_lbl.setStyleSheet(f"font-size: 12.5px; color: {RivoTokens.TEXT_SECONDARY};")
+        self.transcript_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.transcript_lbl, stretch=1)
+
+        self.stop_speak_btn = QPushButton("Stop Speaking")
+        self.stop_speak_btn.setObjectName("ghostBtn")
+        self.stop_speak_btn.setVisible(False)
+        self.stop_speak_btn.clicked.connect(self.stop_speaking_clicked.emit)
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("dangerBtn")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self.cancel_task_clicked.emit)
+
+        self.mute_btn = QPushButton("Voice: On")
+        self.mute_btn.setObjectName("ghostBtn")
+        self.mute_btn.clicked.connect(self.mute_clicked.emit)
+
+        self.audio_btn = QPushButton("Audio")
+        self.audio_btn.setObjectName("ghostBtn")
+        self.audio_btn.setToolTip("Open Voice & Microphone settings")
+        self.audio_btn.clicked.connect(self.audio_settings_clicked.emit)
+
+        row.addWidget(self.stop_speak_btn)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.mute_btn)
+        row.addWidget(self.audio_btn)
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self.visualizer.set_reduced_motion(enabled)
+
+    def set_voice_state(self, state: str, subtitle: str = "") -> None:
+        self._state = state
+        self.visualizer.set_state(state)
+        color = VOICE_STATE_COLORS.get(state, RivoTokens.FLOW_CYAN)
+        title = VOICE_STATE_TITLES.get(state, state.upper()).split("•")[0].strip()
+        self.state_badge.setText(title)
+        self.state_badge.setStyleSheet(
+            f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px; color: {color};"
+        )
+        if subtitle:
+            trimmed = subtitle if len(subtitle) <= 100 else subtitle[:97] + "…"
+            self.transcript_lbl.setText(trimmed)
+        self.stop_speak_btn.setVisible(state == "speaking")
+        self.cancel_btn.setVisible(state in {"understanding", "executing", "thinking", "acting", "human_control"})
+
+    def set_level(self, rms: float) -> None:
+        self.visualizer.set_level(rms)
+
+    def set_muted(self, muted: bool) -> None:
+        self.mute_btn.setText("Voice: Muted" if muted else "Voice: On")
+
+
+class InlineApprovalBanner(QFrame):
+    """Non-disruptive inline approval card rendered directly in the workspace when authorization is needed."""
+
+    decided = Signal(bool)
+    always_allow = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("approvalBanner")
+        self.setVisible(False)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        self.badge = StatusBadge("waiting_approval", "Approval Required")
+        self.title_lbl = QLabel("Authorization required")
+        self.title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        hdr.addWidget(self.badge)
+        hdr.addWidget(self.title_lbl)
+        hdr.addStretch()
+        lay.addLayout(hdr)
+
+        self.details_lbl = QLabel("")
+        self.details_lbl.setWordWrap(True)
+        self.details_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.details_lbl.setStyleSheet(
+            f"font-family: {RivoTokens.FONT_MONO}; font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY};"
+        )
+        lay.addWidget(self.details_lbl)
+
+        btns = QHBoxLayout()
+        self.approve_btn = QPushButton("Approve Once")
+        self.approve_btn.clicked.connect(lambda: self.decided.emit(True))
+
+        self.always_btn = QPushButton("Trust for Session")
+        self.always_btn.setObjectName("secondaryBtn")
+        self.always_btn.clicked.connect(self.always_allow.emit)
+
+        self.deny_btn = QPushButton("Deny")
+        self.deny_btn.setObjectName("dangerBtn")
+        self.deny_btn.clicked.connect(lambda: self.decided.emit(False))
+
+        btns.addWidget(self.approve_btn)
+        btns.addWidget(self.always_btn)
+        btns.addWidget(self.deny_btn)
+        btns.addStretch()
+        lay.addLayout(btns)
+
+    def show_request(self, tool_name: str, summary_text: str) -> None:
+        self.title_lbl.setText(f"Allow '{tool_name}'?")
+        self.details_lbl.setText(summary_text[:1200])
+        self.setVisible(True)
+
+    def clear_request(self) -> None:
+        self.setVisible(False)
+        self.details_lbl.clear()
+
+
+class _AutoHeightBrowser(QTextBrowser):
+    """Editorial rich-text view that expands naturally to its rendered HTML height without inner scrollbars."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setOpenExternalLinks(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setStyleSheet("background: transparent; border: none; padding: 0;")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.document().setDocumentMargin(2)
+        self.document().contentsChanged.connect(self._sync_height)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._sync_height()
+
+    def _sync_height(self) -> None:
+        w = max(240, self.viewport().width())
+        self.document().setTextWidth(float(w))
+        h = int(self.document().size().height()) + 8
+        self.setFixedHeight(max(26, h))
+
+
+class EditorialMessageWidget(QFrame):
+    """Clean editorial message item (OpenAI-desktop aesthetic) with Copy, Copy Code, streaming & tool chips."""
+
+    def __init__(
+        self,
+        role: str,
+        content: str,
+        *,
+        theme: str = "dark",
+        tools: list[dict[str, Any]] | None = None,
+        attachments: list[str] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.role = role
+        self._raw_content = content
+        self._theme = theme
+        self._tools = list(tools or [])
+        self._attachments = list(attachments or [])
+
+        is_user = role == "user"
+        self.setObjectName("userMessageCard" if is_user else "assistantMessageBlock")
+        p = get_palette(theme)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16 if is_user else 6, 12 if is_user else 8, 16 if is_user else 6, 12 if is_user else 10)
+        outer.setSpacing(6)
+
+        # Header row (clean subtle role indicator + Copy actions)
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        if not is_user:
+            mark = QLabel()
+            mark.setFixedSize(18, 18)
+            mark.setPixmap(render_svg_pixmap(MARK_SVG, 18))
+            hdr.addWidget(mark)
+            self.name_lbl = QLabel("Rivo")
+        else:
+            self.name_lbl = QLabel("You")
+        hdr.addWidget(self.name_lbl)
+        hdr.addStretch()
+
+        self.copy_code_btn = QPushButton("Copy Code")
+        self.copy_code_btn.setObjectName("ghostBtn")
+        self.copy_code_btn.setVisible(False)
+        self.copy_code_btn.clicked.connect(self._copy_first_code_block)
+
+        self.copy_btn = QPushButton("Copy")
+        self.copy_btn.setObjectName("ghostBtn")
+        self.copy_btn.clicked.connect(self._copy_all)
+
+        hdr.addWidget(self.copy_code_btn)
+        hdr.addWidget(self.copy_btn)
+        outer.addLayout(hdr)
+
+        # Attachment pills (if user attached files/images)
+        self._att_pills: list[QLabel] = []
+        if self._attachments:
+            att_row = QHBoxLayout()
+            att_row.setSpacing(6)
+            for a in self._attachments[:6]:
+                pill = QLabel(f"📎 {a}")
+                att_row.addWidget(pill)
+                self._att_pills.append(pill)
+            att_row.addStretch()
+            outer.addLayout(att_row)
+
+        # Inline compact tool-activity bar
+        self.tools_strip = QLabel("")
+        self.tools_strip.setWordWrap(True)
+        self.tools_strip.setVisible(False)
+        outer.addWidget(self.tools_strip)
+
+        # Content view
+        self.browser = _AutoHeightBrowser()
+        outer.addWidget(self.browser)
+
+        self._apply_chrome_theme(theme)
+        self._render_tools()
+        self.set_content(content)
+
+    def _apply_chrome_theme(self, theme: str) -> None:
+        p = get_palette(theme)
+        if self.role == "user":
+            self.name_lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {p.accent};")
+        else:
+            self.name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {p.text_primary};")
+        self.copy_btn.setIcon(make_glyph_icon("copy", p.text_muted, 13))
+        for pill in self._att_pills:
+            pill.setStyleSheet(
+                f"background:{p.bg_elevated}; color:{p.text_secondary}; border:1px solid {p.border_default}; "
+                "border-radius:8px; padding:2px 8px; font-size:11px;"
+            )
+        self.tools_strip.setStyleSheet(
+            f"background:{p.bg_surface}; color:{p.text_secondary}; border:1px solid {p.border_subtle}; "
+            f"border-radius:8px; padding:5px 10px; font-size:11.5px; font-family:{RivoTokens.FONT_MONO};"
+        )
+
+    def _render_tools(self) -> None:
+        if not self._tools:
+            self.tools_strip.setVisible(False)
+            return
+        chips = []
+        for t in self._tools[-8:]:
+            name = str(t.get("tool", "tool"))
+            ok = t.get("ok")
+            ver = t.get("verified")
+            ms = t.get("duration_ms", 0)
+            icon = "✓" if ok else ("…" if ok is None else "✕")
+            vtag = " verified" if ver else ""
+            chips.append(f"{icon} {name} ({ms}ms{vtag})" if ok is not None else f"{icon} {name}")
+        self.tools_strip.setText("  ·  ".join(chips))
+        self.tools_strip.setVisible(True)
+
+    def add_tool_activity(self, tool: str, *, ok: bool | None = None, verified: bool = False, duration_ms: int = 0) -> None:
+        # Update matching in-progress entry if present
+        if ok is not None:
+            for entry in reversed(self._tools):
+                if entry.get("tool") == tool and entry.get("ok") is None:
+                    entry["ok"] = ok
+                    entry["verified"] = verified
+                    entry["duration_ms"] = duration_ms
+                    self._render_tools()
+                    return
+        self._tools.append({"tool": tool, "ok": ok, "verified": verified, "duration_ms": duration_ms})
+        self._render_tools()
+
+    def set_content(self, content: str, *, theme: str | None = None) -> None:
+        if theme is not None:
+            self._theme = theme
+            self._apply_chrome_theme(theme)
+        self._raw_content = content
+        p = get_palette(self._theme)
+        if not content.strip():
+            self.browser.setHtml(
+                f"<div style='color:{p.text_muted}; font-style:italic;'>Working…</div>"
+            )
+            self.copy_code_btn.setVisible(False)
+            return
+        rendered = markdown_to_html(content, theme=self._theme)
+        self.browser.setHtml(
+            f"<div style='color:{p.text_primary}; font-family:{RivoTokens.FONT_UI}; font-size:13.5px;'>{rendered}</div>"
+        )
+        blocks = extract_code_blocks(content)
+        self.copy_code_btn.setVisible(bool(blocks))
+
+    def append_stream_chunk(self, chunk: str) -> None:
+        self.set_content(self._raw_content + chunk)
+
+    def _copy_all(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._raw_content)
+        self.copy_btn.setText("Copied")
+        QTimer.singleShot(1400, lambda: self.copy_btn.setText("Copy"))
+
+    def _copy_first_code_block(self) -> None:
+        blocks = extract_code_blocks(self._raw_content)
+        if not blocks:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(blocks[0][1])
+        self.copy_code_btn.setText("Code Copied")
+        QTimer.singleShot(1400, lambda: self.copy_code_btn.setText("Copy Code"))
