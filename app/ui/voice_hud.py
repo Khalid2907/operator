@@ -108,6 +108,7 @@ class FloatingVoiceHUD(QWidget):
     approval_decided = Signal(bool)
     takeover_requested = Signal()
     resume_requested = Signal()
+    cancel_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -225,6 +226,12 @@ class FloatingVoiceHUD(QWidget):
         self.resume_btn.setVisible(False)
         self.resume_btn.clicked.connect(self.resume_requested.emit)
 
+        self.cancel_btn = QPushButton("Stop Task")
+        self.cancel_btn.setObjectName("denyBtn")
+        self.cancel_btn.setToolTip("Cancel the active or paused task cleanly")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self.cancel_requested.emit)
+
         self.talk_btn = QPushButton("Talk")
         self.talk_btn.setObjectName("talkBtn")
         self.talk_btn.setToolTip("Speak a command or redirect Rivo live mid-action (Ctrl+Space)")
@@ -240,6 +247,7 @@ class FloatingVoiceHUD(QWidget):
         row.addWidget(self.deny_btn)
         row.addWidget(self.takeover_btn)
         row.addWidget(self.resume_btn)
+        row.addWidget(self.cancel_btn)
         row.addWidget(self.talk_btn)
         row.addWidget(self.mute_btn)
         row.addWidget(self.expand_btn)
@@ -282,6 +290,7 @@ class FloatingVoiceHUD(QWidget):
         self.deny_btn.setVisible(state == "approval")
         self.takeover_btn.setVisible(state in {"thinking", "acting"})
         self.resume_btn.setVisible(state == "human_control")
+        self.cancel_btn.setVisible(state in {"thinking", "acting", "human_control"})
         self.adjustSize()
 
     def set_level(self, rms: float) -> None:

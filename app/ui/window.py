@@ -1,5 +1,6 @@
 import html
 import json
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -362,6 +363,7 @@ class RivoMainWindow(QMainWindow):
         self.hud.approval_decided.connect(self._resolve_approval)
         self.hud.takeover_requested.connect(self._on_takeover_requested)
         self.hud.resume_requested.connect(self._on_resume_requested)
+        self.hud.cancel_requested.connect(self._on_cancel_task_requested)
 
     def _init_shortcuts(self) -> None:
         talk_shortcut = QShortcut(QKeySequence("Ctrl+Space"), self)
@@ -412,10 +414,18 @@ class RivoMainWindow(QMainWindow):
         self.mute_btn.setObjectName("secondaryBtn")
         self.mute_btn.clicked.connect(self._on_mute_toggled)
 
+        self.perms_btn = QPushButton("Screen Access")
+        self.perms_btn.setObjectName("secondaryBtn")
+        self.perms_btn.setToolTip(
+            "Check or grant macOS Accessibility & Screen Recording permissions so Rivo can click and read your real screen."
+        )
+        self.perms_btn.clicked.connect(self._on_grant_screen_permissions)
+
         header.addWidget(title)
         header.addSpacing(10)
         header.addWidget(self.status_label)
         header.addStretch()
+        header.addWidget(self.perms_btn)
         header.addWidget(QLabel("Model:"))
         header.addWidget(self.quick_model_combo)
         header.addWidget(QLabel("Approvals:"))
@@ -423,6 +433,7 @@ class RivoMainWindow(QMainWindow):
         header.addWidget(self.mute_btn)
         header.addWidget(self.hud_btn)
         root_layout.addLayout(header)
+        self._refresh_screen_permission_badge()
 
         # Main tabs
         self.tabs = QTabWidget()
@@ -759,14 +770,91 @@ class RivoMainWindow(QMainWindow):
         self.mute_btn.setText("Voice: On" if new_enabled else "Voice: Muted")
         self.hud.set_muted(not new_enabled)
 
+    def _refresh_screen_permission_badge(self) -> None:
+        perception = self._rt.get("perception")
+        if perception is None:
+            return
+        try:
+            st = perception.check_permissions(prompt=False)
+            ax = bool(st.get("accessibility"))
+            sr = bool(st.get("screen_recording"))
+        except Exception:
+            ax, sr = False, False
+        if ax and sr:
+            self.perms_btn.setText("Screen: Ready")
+            self.perms_btn.setStyleSheet(
+                "background-color:#14532d; color:#86efac; border:1px solid #166534; "
+                "border-radius:6px; padding:6px 10px; font-weight:600;"
+            )
+        else:
+            missing = []
+            if not ax:
+                missing.append("AX")
+            if not sr:
+                missing.append("Screen")
+            self.perms_btn.setText(f"Grant {'+'.join(missing)}")
+            self.perms_btn.setStyleSheet(
+                "background-color:#78350f; color:#fde68a; border:1px solid #b45309; "
+                "border-radius:6px; padding:6px 10px; font-weight:600;"
+            )
+
+    def _on_grant_screen_permissions(self) -> None:
+        """Trigger native macOS TCC permission prompts and open the exact Privacy panes."""
+        perception = self._rt.get("perception")
+        if perception is None:
+            return
+        st = perception.check_permissions(prompt=True)
+        self._refresh_screen_permission_badge()
+        ax = bool(st.get("accessibility"))
+        sr = bool(st.get("screen_recording"))
+        if ax and sr:
+            QMessageBox.information(
+                self,
+                "Screen Control Ready",
+                "Both macOS Accessibility and Screen Recording permissions are granted. "
+                "Rivo can now inspect, click, and control your real desktop screen.",
+            )
+            return
+
+        if not ax:
+            subprocess.Popen(
+                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif not sr:
+            subprocess.Popen(
+                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        QMessageBox.information(
+            self,
+            "Enable Screen Control in macOS Settings",
+            "macOS Privacy & Security settings were opened.\n\n"
+            f"• Accessibility: {'Granted' if ax else 'NOT GRANTED — enable Rivo.app'}\n"
+            f"• Screen Recording: {'Granted' if sr else 'NOT GRANTED — enable Rivo.app'}\n\n"
+            "Toggle Rivo ON in both panes, then restart Rivo.app so macOS applies the permissions.",
+        )
+
     def _on_handoff_state_changed(self, state_str: str, reason: str) -> None:
         state: HandoffState = state_str  # type: ignore[assignment]
-        self.overlay.set_handoff_state(state, reason)
+        handoff: HandoffController | None = self._rt.get("handoff")
+        screen_active = bool(handoff.screen_control_active) if handoff is not None else False
+
+        # Only show full-screen glowing overlay when actually controlling desktop screen or paused/approval
+        if state == "agent_acting" and not screen_active:
+            self.overlay.set_handoff_state("idle", "")
+        else:
+            self.overlay.set_handoff_state(state, reason)
+
         if state == "agent_acting":
-            if not self._mouse_takeover_timer.isActive():
+            if screen_active and not self._mouse_takeover_timer.isActive():
                 self._mouse_takeover_timer.start()
-            self.hud.set_voice_state("acting", reason or "Rivo is controlling the computer…")
-            self.status_label.setText(f"Acting • Model: {self._rt['model']}")
+            hud_mode = "acting" if screen_active else "thinking"
+            self.hud.set_voice_state(hud_mode, reason or "Rivo is working…")
+            self.status_label.setText(f"{'Controlling Screen' if screen_active else 'Running'} • Model: {self._rt['model']}")
         elif state == "paused_human":
             self._mouse_takeover_timer.stop()
             play_sound_cue("handoff")
@@ -780,6 +868,7 @@ class RivoMainWindow(QMainWindow):
             self._mouse_takeover_timer.stop()
         elif state in {"idle", "cancelled"}:
             self._mouse_takeover_timer.stop()
+            self.overlay.set_handoff_state("idle", "")
 
     def _poll_human_mouse_takeover(self) -> None:
         handoff: HandoffController | None = self._rt.get("handoff")
@@ -799,6 +888,16 @@ class RivoMainWindow(QMainWindow):
         if handoff is not None:
             play_sound_cue("start")
             handoff.resume_agent_control()
+
+    def _on_cancel_task_requested(self) -> None:
+        self.speaker.stop()
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.cancel("Stopped by user")
+        if self._pending_approval:
+            self._resolve_approval(False)
+        self.hud.set_voice_state("idle", "Task stopped.")
+        self.status_label.setText(f"Ready • Model: {self._rt['model']}")
 
     def _on_interrupt(self) -> None:
         """Immediate Skydive barge-in: silence TTS, stop listening, or take back computer control."""

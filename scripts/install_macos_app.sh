@@ -11,8 +11,7 @@ MACOS_DIR="${CONTENTS_DIR}/MacOS"
 echo "Installing ${APP_NAME} v2.0 to ${APP_BUNDLE}..."
 mkdir -p "${MACOS_DIR}"
 
-# Pre-compile native macOS Speech helper directly into the app bundle so
-# Microphone and Speech Recognition permissions attach cleanly to Rivo.app.
+# 1. Compile native macOS Speech helper into app bundle
 SPEECH_SRC="${PROJECT_DIR}/app/voice/macos_speech.swift"
 SPEECH_BIN="${MACOS_DIR}/rivo-speech"
 if [[ -f "${SPEECH_SRC}" ]]; then
@@ -21,8 +20,7 @@ if [[ -f "${SPEECH_SRC}" ]]; then
         -framework AVFoundation -framework Speech -framework Foundation
 fi
 
-# Pre-compile native macOS computer-use helper (AX, CGEvent, Vision OCR) so
-# Accessibility and Screen Recording permissions attach cleanly to Rivo.app.
+# 2. Compile native macOS computer-use helper (AX, CGEvent, Vision OCR) into app bundle
 COMPUTER_SRC="${PROJECT_DIR}/app/computer/native/rivo_computer.swift"
 COMPUTER_BIN="${MACOS_DIR}/rivo-computer"
 if [[ -f "${COMPUTER_SRC}" ]]; then
@@ -31,7 +29,14 @@ if [[ -f "${COMPUTER_SRC}" ]]; then
         -framework AppKit -framework ApplicationServices -framework Vision
 fi
 
-cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+# 3. Compile native Mach-O launcher binary so macOS TCC properly attributes
+#    Accessibility, Screen Recording, Microphone & Speech permissions to Rivo.app
+LAUNCHER_SRC="${PROJECT_DIR}/app/ui/macos_launcher.swift"
+LAUNCHER_BIN="${MACOS_DIR}/Rivo"
+echo "Compiling native Mach-O launcher into ${LAUNCHER_BIN}..."
+swiftc -O "${LAUNCHER_SRC}" -o "${LAUNCHER_BIN}" -framework Foundation
+
+cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -43,37 +48,32 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key>
     <string>com.khalid.rivo</string>
     <key>CFBundleVersion</key>
-    <string>2.0.0</string>
+    <string>2.1.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.1.0</string>
     <key>CFBundleExecutable</key>
     <string>Rivo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>RivoProjectDir</key>
+    <string>${PROJECT_DIR}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Rivo needs Automation access to inspect active apps and send notifications when approved.</string>
+    <string>Rivo needs Automation access to inspect active apps, open browser tabs, and control desktop apps when requested.</string>
     <key>NSLocationUsageDescription</key>
     <string>Rivo needs Location access on macOS to read Wi-Fi network SSIDs when requested.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Rivo v2 needs Microphone access for real-time on-device voice control.</string>
+    <string>Rivo needs Microphone access for real-time on-device voice control.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Rivo v2 uses Apple on-device Speech Recognition to transcribe your voice commands locally.</string>
+    <string>Rivo uses Apple on-device Speech Recognition to transcribe your voice commands locally.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Rivo needs Screen Recording access to capture workspace screenshots when requested.</string>
+    <string>Rivo needs Screen Recording access to see your screen, run Vision OCR, and locate buttons when requested.</string>
 </dict>
 </plist>
 PLIST
 
-cat > "${MACOS_DIR}/Rivo" <<LAUNCHER
-#!/usr/bin/env bash
-set -euo pipefail
-export RIVO_SPEECH_BIN="${SPEECH_BIN}"
-export RIVO_COMPUTER_BIN="${COMPUTER_BIN}"
-cd "${PROJECT_DIR}"
-exec "${PROJECT_DIR}/.venv/bin/python" -m app.main --ui
-LAUNCHER
+# Ad-hoc sign the bundle with stable identifier so macOS TCC recognizes Rivo.app cleanly
+codesign --force --deep --sign - --identifier "com.khalid.rivo" "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
-chmod +x "${MACOS_DIR}/Rivo"
-echo "Installed: ${APP_BUNDLE}"
+echo "Installed and signed: ${APP_BUNDLE}"
