@@ -113,6 +113,15 @@ class AnnotateScreenArgs(BaseModel):
     duration_ms: int = Field(default=4000, ge=800, le=15000, description="How long to display the on-screen annotation.")
 
 
+class RequestHumanHandoffArgs(BaseModel):
+    reason: str = Field(
+        ...,
+        min_length=1,
+        max_length=240,
+        description="Clear explanation of what the user should do manually (e.g., sign in, solve 2FA, pick an account) before clicking Hand Back or saying 'continue'.",
+    )
+
+
 class TypeTextArgs(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000, description="Unicode text to type into the focused field.")
 
@@ -496,6 +505,27 @@ def register_computer_tools(
         target.unlink()
         return {"deleted": str(target.relative_to(root))}
 
+    def request_human_handoff(reason: str) -> dict[str, Any]:
+        """Pause agent execution and hand screen control to the user for manual steps (login/2FA/etc.)."""
+        if handoff is None:
+            return {"handed_off": False, "reason": reason, "note": "No interactive handoff controller attached."}
+        handoff.human_takeover(f"Your turn: {reason}")
+        resumed = handoff.wait_if_paused(timeout_s=300.0)
+        if not resumed:
+            return {"handed_off": True, "resumed": False, "status": "cancelled", "reason": reason}
+        # Re-observe active window after the user hands control back
+        front_after = ""
+        try:
+            front_after = str((perception.get_active_window().get("app") or {}).get("name", ""))
+        except Exception:
+            pass
+        return {
+            "handed_off": True,
+            "resumed": True,
+            "frontmost_after_handoff": front_after,
+            "reason": reason,
+        }
+
     # Deterministic verification callbacks
     def _verify_file_exists(args: dict[str, Any], result: Any) -> dict[str, Any]:
         saved = result.get("saved_path") if isinstance(result, dict) else None
@@ -646,6 +676,14 @@ def register_computer_tools(
             description="Draw a non-destructive SkyDive visual highlight ring/box and caption on screen to guide the user without clicking.",
             args_model=AnnotateScreenArgs,
             handler=annotate_screen,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="request_human_handoff",
+            description="Pause and hand screen control to the user (e.g. for logins, passwords, 2FA, or manual selection), then resume when the user hands control back.",
+            args_model=RequestHumanHandoffArgs,
+            handler=request_human_handoff,
             risk_level="safe",
             permission_category="screen_observation",
         ),

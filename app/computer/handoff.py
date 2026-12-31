@@ -19,22 +19,22 @@ StateCallback = Callable[[HandoffState, str], None]
 class HandoffController:
     """Thread-safe SkyDive-style Human <-> Agent computer handoff & live steering controller.
 
-    Capabilities:
-    - Seamless takeover: physical mouse movement (> threshold px) or spoken/UI "take over"
-      immediately pauses the agent loop so Rivo never fights the user for the cursor.
-    - Clean hand-back: user resumes after finishing a manual step (e.g., password login),
-      and the agent re-observes the updated screen state before continuing.
-    - Mid-action voice redirection: spoken instructions while Rivo is actively working are
-      queued and injected directly before the next step so the agent pivots without restarting.
-    - Instant cancellation: kill switch cleanly aborts the running task.
+    Fixes & guarantees:
+    - Physical mouse takeover ONLY triggers after Rivo actually takes cursor/screen control
+      (so moving your mouse off the 'Run Task' button while the LLM is thinking NEVER
+      falsely pauses the task!).
+    - Explicit `request_human_handoff(reason)` lets Rivo pause for logins/2FA/manual edits
+      and resume cleanly when the user clicks Hand Back or says 'continue'.
+    - Mid-action voice redirection injects live instructions directly into the active loop.
+    - Clean cancellation immediately unblocks paused workers.
     """
 
     def __init__(
         self,
         *,
         on_state_change: StateCallback | None = None,
-        mouse_takeover_px: float = 65.0,
-        agent_move_grace_s: float = 0.85,
+        mouse_takeover_px: float = 75.0,
+        agent_move_grace_s: float = 1.0,
     ) -> None:
         self._lock = threading.RLock()
         self._resume_event = threading.Event()
@@ -46,7 +46,9 @@ class HandoffController:
         self._mouse_takeover_px = mouse_takeover_px
         self._agent_move_grace_s = agent_move_grace_s
 
-        # Cursor tracking to distinguish Rivo's own moves from physical human takeover
+        # Cursor tracking: armed ONLY after Rivo actually executes a screen/cursor action
+        self._screen_control_active: bool = False
+        self._cursor_armed: bool = False
         self._expected_cursor: tuple[float, float] | None = None
         self._last_agent_move_ts: float = 0.0
         self._history: deque[dict[str, Any]] = deque(maxlen=40)
@@ -60,6 +62,11 @@ class HandoffController:
     def reason(self) -> str:
         with self._lock:
             return self._reason
+
+    @property
+    def screen_control_active(self) -> bool:
+        with self._lock:
+            return self._screen_control_active
 
     def is_acting(self) -> bool:
         with self._lock:
@@ -92,16 +99,35 @@ class HandoffController:
             except Exception:
                 pass
 
-    def begin_agent_control(self, goal: str = "") -> None:
+    def begin_agent_control(self, goal: str = "", *, screen_control: bool = False) -> None:
         with self._lock:
             self._redirects.clear()
+            self._screen_control_active = screen_control
+            self._cursor_armed = False
             self._expected_cursor = None
             self._last_agent_move_ts = time.monotonic()
             self._resume_event.set()
         self._set_state("agent_acting", goal[:100])
 
+    def activate_screen_control(self, label: str = "Controlling screen") -> None:
+        """Promote an active task into visual screen-control mode (shows overlay border)."""
+        with self._lock:
+            if self._state != "agent_acting":
+                return
+            already = self._screen_control_active
+            self._screen_control_active = True
+            self._reason = label[:100]
+            cb = self._on_state_change if not already else None
+        if cb is not None:
+            try:
+                cb("agent_acting", label[:100])
+            except Exception:
+                pass
+
     def end_agent_control(self) -> None:
         with self._lock:
+            self._screen_control_active = False
+            self._cursor_armed = False
             self._expected_cursor = None
             self._resume_event.set()
         self._set_state("idle", "Completed")
@@ -114,6 +140,7 @@ class HandoffController:
             if self._state == "waiting_approval":
                 self._state = "agent_acting"
                 self._reason = "Resumed after approval"
+                self._last_agent_move_ts = time.monotonic()
                 cb = self._on_state_change
             else:
                 cb = None
@@ -128,6 +155,7 @@ class HandoffController:
         with self._lock:
             if self._state not in {"agent_acting", "waiting_approval"}:
                 return False
+            self._cursor_armed = False
             self._resume_event.clear()
         self._set_state("paused_human", reason)
         return True
@@ -139,6 +167,7 @@ class HandoffController:
                 return False
             if instruction.strip():
                 self._redirects.append(instruction.strip())
+            self._cursor_armed = False
             self._expected_cursor = None
             self._last_agent_move_ts = time.monotonic()
             self._resume_event.set()
@@ -148,6 +177,8 @@ class HandoffController:
     def cancel(self, reason: str = "Cancelled by user") -> None:
         with self._lock:
             self._redirects.clear()
+            self._screen_control_active = False
+            self._cursor_armed = False
             self._resume_event.set()
         self._set_state("cancelled", reason)
 
@@ -161,7 +192,6 @@ class HandoffController:
                 return False
             self._redirects.append(clean)
             was_paused = self._state == "paused_human"
-        # If paused and user gives a new live instruction, automatically resume with it
         if was_paused:
             self.resume_agent_control()
         return True
@@ -188,15 +218,17 @@ class HandoffController:
             self._resume_event.wait(timeout=min(0.15, remaining))
 
     def mark_agent_cursor_move(self, x: float, y: float) -> None:
-        """Record an intentional cursor move by Rivo so takeover detection ignores it."""
+        """Record an intentional cursor move by Rivo and arm physical mouse takeover."""
         with self._lock:
+            self._screen_control_active = True
+            self._cursor_armed = True
             self._expected_cursor = (float(x), float(y))
             self._last_agent_move_ts = time.monotonic()
 
     def check_human_mouse_takeover(self, cur_x: float, cur_y: float) -> bool:
-        """Detect physical human mouse movement while Rivo is actively controlling the screen."""
+        """Detect physical human mouse movement ONLY after Rivo has moved the cursor."""
         with self._lock:
-            if self._state != "agent_acting":
+            if self._state != "agent_acting" or not self._cursor_armed:
                 return False
             now = time.monotonic()
             if (now - self._last_agent_move_ts) < self._agent_move_grace_s:

@@ -47,6 +47,26 @@ _MULTI_STEP_HINTS = (
     "first ",
 )
 
+_SCREEN_CONTROL_TOOLS = frozenset(
+    {
+        "focus_window",
+        "open_application",
+        "open_browser_tab",
+        "click_on_screen",
+        "click_element",
+        "click_coordinates",
+        "type_text",
+        "press_key",
+        "press_shortcut",
+        "scroll",
+        "capture_screen",
+        "inspect_accessibility_tree",
+        "ground_ui_target",
+        "annotate_screen",
+        "request_human_handoff",
+    }
+)
+
 
 def _needs_planning(goal: str) -> bool:
     """Skip the separate Planner LLM call on short/direct requests to cut latency."""
@@ -236,6 +256,8 @@ class Orchestrator:
         tools = self.registry.to_ollama_tools(routed_names)
 
         last_blocked_signature: str | None = None
+        last_call_signature: str | None = None
+        same_call_streak = 0
         steps_used = 0
         replanned = False
         in_recovery = False
@@ -358,20 +380,28 @@ class Orchestrator:
                         ensure_ascii=False,
                     )
 
+                    if signature == last_call_signature:
+                        same_call_streak += 1
+                    else:
+                        last_call_signature = signature
+                        same_call_streak = 1
+
                     outcome: dict[str, Any]
-                    if signature == last_blocked_signature:
+                    if signature == last_blocked_signature or same_call_streak >= 3:
                         outcome = {
                             "ok": False,
                             "error": (
-                                "Duplicate tool call blocked by loop guard. "
-                                "Do not repeat the same call; use a different tool, "
-                                "different arguments, or provide your final answer."
+                                "Repeated identical tool call blocked by loop guard. "
+                                "Do NOT call the same tool with the same arguments again; "
+                                "try a different tool or explain clearly to the user."
                             ),
                             "risk_level": None,
                             "decision": "loop_guard_blocked",
                             "duration_ms": 0,
                         }
                     else:
+                        if self.handoff is not None and name in _SCREEN_CONTROL_TOOLS:
+                            self.handoff.activate_screen_control(f"Running {name.replace('_', ' ')}")
                         self._emit({"type": "tool_call", "step": step, "tool": name, "args": raw_args})
                         print(f"[Step {step}] Tool call: {name}({raw_args})")
                         outcome = self.registry.execute(
