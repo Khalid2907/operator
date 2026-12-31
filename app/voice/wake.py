@@ -106,6 +106,7 @@ class WakeWordDaemon:
         self._lock = threading.Lock()
         self._running = False
         self._paused = False
+        self._paused_ack = threading.Event()
         self._proc: subprocess.Popen[str] | None = None
         self._thread: threading.Thread | None = None
 
@@ -162,14 +163,17 @@ class WakeWordDaemon:
             time.sleep(0.15)
             self.start()
 
-    def pause(self) -> None:
-        """Temporarily release the microphone while Talk or TTS is active."""
+    def pause(self, *, wait_s: float = 0.35) -> None:
+        """Temporarily release the microphone while Talk or TTS is active (waits for ack)."""
         with self._lock:
             if not self._running or self._paused:
                 return
             self._paused = True
+            self._paused_ack.clear()
             proc = self._proc
         self._send_cmd(proc, "pause")
+        if proc is not None and wait_s > 0:
+            self._paused_ack.wait(timeout=wait_s)
         self._notify_state("paused")
 
     def resume(self) -> None:
@@ -269,6 +273,8 @@ class WakeWordDaemon:
                     if ev.type == "wake_ready":
                         consecutive_failures = 0
                         self._notify_state("paused" if self.is_paused else "listening")
+                    elif ev.type == "wake_paused":
+                        self._paused_ack.set()
                     elif ev.type == "wake":
                         if self.is_paused:
                             continue

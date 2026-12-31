@@ -150,15 +150,42 @@ func ensurePermissionsAndRecognizer(locale: Locale, onDeviceOnly: Bool) -> (SFSp
     return (recognizer, useOnDevice)
 }
 
-func resolveHardwareInputFormat(_ inputNode: AVAudioInputNode) -> AVAudioFormat {
-    if #available(macOS 14.0, *) {
-        try? inputNode.setVoiceProcessingEnabled(true)
+func ensureMonoPCMBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+    if buffer.format.channelCount == 1 {
+        return buffer
     }
-    let hwFormat = inputNode.inputFormat(forBus: 0)
-    let format = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0)
-        ? hwFormat
-        : inputNode.outputFormat(forBus: 0)
-    guard format.sampleRate > 0 && format.channelCount > 0 else {
+    guard let monoFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: buffer.format.sampleRate,
+        channels: 1,
+        interleaved: false
+    ),
+    let out = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength),
+    let srcData = buffer.floatChannelData,
+    let dstData = out.floatChannelData?[0] else {
+        return buffer
+    }
+    let frames = Int(buffer.frameLength)
+    let channels = Int(buffer.format.channelCount)
+    out.frameLength = buffer.frameLength
+    let inv = 1.0 / Float(max(1, channels))
+    for i in 0..<frames {
+        var sum: Float = 0.0
+        for ch in 0..<channels {
+            sum += srcData[ch][i]
+        }
+        dstData[i] = sum * inv
+    }
+    return out
+}
+
+func validateHardwareInput(_ inputNode: AVAudioInputNode) {
+    // Do NOT call setVoiceProcessingEnabled(true) on a mic-only tap: on Apple Silicon
+    // MacBooks it switches AVAudioInputNode into 7-channel deinterleaved VPIO audio,
+    // which SFSpeechAudioBufferRecognitionRequest silently fails on ("No speech detected").
+    // Using format: nil on installTap lets CoreAudio match MacBook mic / AirPods seamlessly.
+    let fmt = inputNode.outputFormat(forBus: 0)
+    guard fmt.sampleRate > 0 && fmt.channelCount > 0 else {
         emit([
             "type": "error",
             "code": "invalid_audio_format",
@@ -166,7 +193,6 @@ func resolveHardwareInputFormat(_ inputNode: AVAudioInputNode) -> AVAudioFormat 
         ])
         exit(1)
     }
-    return format
 }
 
 // MARK: - Single-Utterance Listener (`listen`)
@@ -210,25 +236,26 @@ final class SpeechController {
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
-        let format = resolveHardwareInputFormat(inputNode)
+        validateHardwareInput(inputNode)
 
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
-            request.append(buffer)
+            let mono = ensureMonoPCMBuffer(buffer)
+            request.append(mono)
 
-            let rms = computeBufferRMS(buffer)
+            let rms = computeBufferRMS(mono)
             let now = Date()
             self.lock.lock()
             let shouldEmit = now.timeIntervalSince(self.lastLevelEmit) >= 0.08
             if shouldEmit { self.lastLevelEmit = now }
-            if rms > 0.025 {
+            if rms > 0.012 {
                 self.hasSpeech = true
                 self.lastSpeechTime = now
             }
             self.lock.unlock()
 
             if shouldEmit {
-                emit(["type": "level", "rms": round(min(1.0, rms * 4.0) * 1000.0) / 1000.0])
+                emit(["type": "level", "rms": round(min(1.0, rms * 5.0) * 1000.0) / 1000.0])
             }
         }
 
@@ -277,8 +304,12 @@ final class SpeechController {
                 let alreadyFinished = self.finished
                 self.lock.unlock()
                 if !alreadyFinished {
+                    let msgLower = error.localizedDescription.lowercased()
                     if !fallback.isEmpty {
                         self.complete(with: fallback)
+                    } else if msgLower.contains("no speech detected") || msgLower.contains("canceled") || msgLower.contains("cancelled") {
+                        // Benign silence timeout from Apple Speech -> finish cleanly without error banner
+                        self.complete(with: "")
                     } else {
                         emit([
                             "type": "error",
@@ -480,9 +511,9 @@ final class WakeController {
             inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        let format = resolveHardwareInputFormat(inputNode)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.handleAudioBuffer(buffer)
+        validateHardwareInput(inputNode)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            self?.handleAudioBuffer(ensureMonoPCMBuffer(buffer))
         }
         tapInstalled = true
         audioEngine.prepare()
