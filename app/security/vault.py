@@ -50,11 +50,20 @@ class PrivateVault:
     def blocklist_path(self) -> Path:
         return self.root / "privacy_blocklist.txt"
 
+    @property
+    def skills_dir(self) -> Path:
+        return self.root / "skills"
+
+    @property
+    def signing_pass_path(self) -> Path:
+        return self.root / "signing-keychain.pass"
+
     def ensure_initialized(self) -> dict[str, Any]:
         """Create isolated vault directory tree and enforce owner-only permissions (700/600)."""
         subdirs = (
             self.root,
             self.personal_memory_dir,
+            self.skills_dir,
             self.training_data_dir,
             self.training_data_dir / "conversations",
             self.training_data_dir / "writing_samples",
