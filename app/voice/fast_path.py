@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Any
 
 from app.computer.controllers import DesktopController
+from app.computer.perception import PerceptionEngine
 from app.computer.system_info import discover_applications
 from app.security.permissions import PermissionChecker
 
@@ -27,6 +28,19 @@ _TIME_QUERY_RE = re.compile(
 _DATE_QUERY_RE = re.compile(
     r"^(?:(?:hey\s+rivo[,\s]+)?(?:what(?:'s|\s+is)?\s+today'?s?\s+date|what\s+date\s+is\s+it|what\s+day\s+is\s+(?:it|today))"
     r"|(?:النهارد[ةه]\s+كام|التاريخ\s+كام))\s*[?؟!.]*$",
+    re.IGNORECASE,
+)
+
+# Unambiguous handoff / permission readiness checks ONLY (no concrete app/click target yet).
+_HANDOFF_READINESS_RE = re.compile(
+    r"^(?:(?:ok(?:ay)?|hey\s+rivo|please|bro|يلا)[,\s]+)*"
+    r"(?:"
+    r"(?:can\s+you\s+)?(?:use|run|start|enable|test)\s+(?:a\s+|the\s+)?(?:screen\s+)?handoff"
+    r"|(?:can\s+you\s+)?check(?:\s+(?:it|permissions?|screen\s+permissions?|handoff|access))?(?:\s+now)?"
+    r"|are\s+(?:the\s+)?permissions?\s+(?:enabled|ready|working)"
+    r"|are\s+you\s+ready\s+for\s+(?:screen\s+control|handoff)"
+    r"|شوف\s+الصلاحيات(?:\s+دلوقتي)?|جرب\s+دلوقتي"
+    r")\s*[?؟!.]*$",
     re.IGNORECASE,
 )
 
@@ -108,11 +122,12 @@ def try_instant_command(
     text: str,
     *,
     desktop: DesktopController | None = None,
+    perception: PerceptionEngine | None = None,
     permissions: PermissionChecker | None = None,
     installed_apps: list[str] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """Zero-LLM deterministic fast-path (~50ms, 0 tokens) for unambiguous 1-step intents.
+    """Zero-LLM deterministic fast-path (~50-200ms, 0 tokens) for unambiguous 1-step intents.
 
     Never bypasses PermissionChecker: app-launch fast-path only triggers when the active
     autonomy policy allows `app_launch` without prompting.
@@ -137,6 +152,64 @@ def try_instant_command(
             "action": "instant_date",
             "answer": f"Today is {date_str}.",
             "details": {"date": date_str},
+        }
+
+    if perception is not None and _HANDOFF_READINESS_RE.match(cleaned):
+        status = perception.check_permissions(prompt=False)
+        ax = bool(status.get("accessibility"))
+        sr = bool(status.get("screen_recording"))
+        auto = bool(status.get("automation_system_events"))
+
+        target_app = ""
+        try:
+            front = perception.get_active_window()
+            behind = front.get("target_app_behind_rivo")
+            if front.get("is_rivo_self") and isinstance(behind, dict) and behind.get("app"):
+                target_app = str(behind["app"])
+            else:
+                name = str((front.get("app") or {}).get("name", ""))
+                if name and name not in {"Rivo", "Python"}:
+                    target_app = name
+        except Exception:
+            pass
+
+        if ax and sr:
+            behind_line = f"\n- **App behind Rivo:** {target_app}" if target_app else ""
+            answer = (
+                "Screen control & handoff are **ready**!\n\n"
+                f"- **Accessibility:** Enabled\n"
+                f"- **Screen Recording:** Enabled\n"
+                f"- **Automation:** {'Enabled' if auto else 'Limited'}"
+                f"{behind_line}\n\n"
+                "Tell me what task to run on your Mac (for example: *\"Open Calculator and click 7\"*, "
+                "*\"Open Safari and open a new tab\"*, or *\"Focus Discord and click Settings\"*). "
+                "While I control the screen, move your mouse, click **Take Over**, or press **Esc** anytime."
+            )
+        else:
+            missing_lines = []
+            if not ax:
+                missing_lines.append("- **Accessibility:** Not enabled — enable **Rivo** in *System Settings → Privacy & Security → Accessibility*")
+            else:
+                missing_lines.append("- **Accessibility:** Enabled")
+            if not sr:
+                missing_lines.append("- **Screen Recording:** Not enabled — enable **Rivo** in *System Settings → Privacy & Security → Screen & System Audio Recording*")
+            else:
+                missing_lines.append("- **Screen Recording:** Enabled")
+            answer = (
+                "Screen control needs macOS permission before I can click or read your screen:\n\n"
+                + "\n".join(missing_lines)
+                + "\n\nClick **Grant AX+Screen** in the top bar, toggle **Rivo** ON, then ask **\"check now\"**."
+            )
+
+        return {
+            "action": "instant_handoff_check",
+            "answer": answer,
+            "details": {
+                "accessibility": ax,
+                "screen_recording": sr,
+                "automation_system_events": auto,
+                "target_app_behind_rivo": target_app,
+            },
         }
 
     m = _SIMPLE_OPEN_RE.match(cleaned)

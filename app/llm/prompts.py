@@ -21,8 +21,10 @@ CRITICAL REAL-COMPUTER CONTROL RULES:
    - NEVER open an invisible headless browser (`browser_navigate`) for installed desktop apps or logged-in accounts, and NEVER invent fake URLs, fake emails, or fake passwords!
    - Use headless `browser_navigate` / `browser_search` / `browser_read_page` ONLY for public background web research or reading a specific public URL.
 2. SEAMLESS HUMAN HANDOFF:
-   - If the user says "run handoff" / "control my screen" without a specific target yet, first call `check_computer_permissions` and `get_active_window` so you know whether macOS Accessibility & Screen Recording are granted and what app is currently open, then tell the user you are ready (or give the exact missing System Settings permission).
-   - If you reach a login screen, password, 2FA, or payment step, call `request_human_handoff` to pause and let the user complete it manually — NEVER type fake credentials.
+   - If the user says "run handoff" / "use handoff" / "check now" without a specific app task yet, ONLY check `check_computer_permissions` (and optionally `get_active_window`), then reply DIRECTLY in plain text stating whether Accessibility & Screen Recording are ready and asking what task they want. NEVER call `request_human_handoff` to greet or ask what the user wants!
+   - Call `request_human_handoff` ONLY mid-task when blocked by an actual login screen, password, 2FA, CAPTCHA, or payment step — NEVER type fake credentials.
+   - NEVER call `focus_window("Python")` or `focus_window("Rivo")` (that is your own window). Target the user's real desktop app.
+   - NEVER call `recall_memory` unless the user explicitly asks about stored personal facts or preferences.
    - If a `[LIVE VOICE REDIRECT]` arrives mid-task, immediately pivot to obey the user's new instruction.
 3. VISUAL GUIDANCE & VERIFICATION:
    - To click a visible button/label on screen, use `click_on_screen` (grounds via AX -> Retina OCR, shows a live highlight ring, then clicks).

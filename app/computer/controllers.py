@@ -43,6 +43,11 @@ class DesktopController:
         clean = app_name.strip()
         if not _SAFE_APP_NAME_RE.match(clean):
             raise ValueError(f"Invalid application name: '{app_name}'.")
+        if clean.lower() in {"python", "python3", "rivo"}:
+            raise ValueError(
+                f"Refusing to focus '{clean}' (Rivo's own process). "
+                "Focus the actual user application (e.g. Safari, Chrome, Discord, Notes, Calculator)."
+            )
 
         try:
             res = self.native.call("activate", {"app": clean}, timeout=10)

@@ -37,7 +37,6 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
             "inspect_accessibility_tree",
             "ground_ui_target",
             "annotate_screen",
-            "request_human_handoff",
             "check_computer_permissions",
         ],
     },
@@ -139,6 +138,17 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
             "list_memories",
         ],
     },
+    "manual_handoff": {
+        "triggers": {
+            "login", "signin", "password", "passcode", "2fa", "otp", "captcha",
+            "payment", "checkout", "billing", "تسجيل", "باسورد",
+        },
+        "tools": [
+            "request_human_handoff",
+            "get_active_window",
+            "check_computer_permissions",
+        ],
+    },
     "rag": {
         "triggers": {
             "doc", "docs", "document", "documents", "knowledge", "rag", "summarize",
@@ -154,15 +164,14 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Fallback core prioritizes REAL desktop control & local tools (NO invisible headless browser!)
+# Fallback core prioritizes REAL desktop control & local tools (NO headless browser,
+# NO request_human_handoff or recall_memory spam on vague conversational prompts!).
 _FALLBACK_CORE = [
     "focus_window",
     "click_on_screen",
     "get_active_window",
     "check_computer_permissions",
-    "request_human_handoff",
     "list_directory",
-    "recall_memory",
     "get_system_info",
 ]
 

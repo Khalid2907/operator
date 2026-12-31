@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import importlib.util
+import os
 import re
 import subprocess
 import time
@@ -115,8 +116,39 @@ class PerceptionEngine:
         return status
 
     def get_active_window(self) -> dict[str, Any]:
-        """Return active app metadata plus focused window title/frame when AX is granted."""
-        return self.native.call("frontmost", timeout=10)
+        """Return active app metadata plus focused window title/frame, flagging Rivo's own window."""
+        info = self.native.call("frontmost", timeout=10)
+        app = info.get("app") or {}
+        app_name = str(app.get("name", ""))
+        bundle_id = str(app.get("bundle_id", ""))
+        pid = app.get("pid")
+        win_title = str(info.get("window_title", ""))
+
+        is_rivo_self = (
+            bundle_id == "com.khalid.rivo"
+            or app_name == "Rivo"
+            or (pid is not None and int(pid) == os.getpid())
+            or (app_name == "Python" and ("rivo" in win_title.lower() or not win_title))
+        )
+        if is_rivo_self:
+            info["is_rivo_self"] = True
+            info["note"] = (
+                "Rivo's own UI/HUD window is currently focused. Do NOT focus Python/Rivo; "
+                "use target_app_behind_rivo or the app requested by the user."
+            )
+            try:
+                wins = self.list_windows(on_screen_only=True).get("windows", [])
+                for w in wins:
+                    owner = str(w.get("app", ""))
+                    if owner and owner not in {"Rivo", "Python", "Window Server", "Control Center", "Dock"}:
+                        info["target_app_behind_rivo"] = {
+                            "app": owner,
+                            "title": str(w.get("title", "")),
+                        }
+                        break
+            except Exception:
+                pass
+        return info
 
     def list_windows(self, *, on_screen_only: bool = True) -> dict[str, Any]:
         """List desktop windows (bounds & owning apps always available; titles require Screen Recording)."""

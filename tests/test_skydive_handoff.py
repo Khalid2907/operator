@@ -180,11 +180,28 @@ class TestSkyDiveVoiceHandoff(unittest.TestCase):
 
                 handoff_tools = router.route("OK run the hand off")
                 self.assertIn("check_computer_permissions", handoff_tools)
-                self.assertIn("request_human_handoff", handoff_tools)
+                self.assertNotIn("request_human_handoff", handoff_tools)
                 self.assertNotIn("browser_navigate", handoff_tools)
 
-                # request_human_handoff pauses until resumed
+                login_tools = router.route("Sign in with password and 2fa")
+                self.assertIn("request_human_handoff", login_tools)
+
+                # Conversational misuse of request_human_handoff is rejected cleanly (never freezes!)
                 perms = PermissionChecker(mode="autonomous")
+                misuse_out = reg.execute(
+                    "request_human_handoff",
+                    {
+                        "reason": (
+                            "System permissions verified (Accessibility and Screen Recording enabled). "
+                            "Ready to assist with tasks on your screen. What would you like me to do?"
+                        )
+                    },
+                    perms,
+                )
+                self.assertFalse(misuse_out["ok"])
+                self.assertIn("plain text", misuse_out["error"].lower())
+
+                # Legitimate login blocker pauses until resumed
                 handoff.begin_agent_control("Sign in flow")
                 res_holder: list[dict[str, Any]] = []
 
@@ -312,6 +329,124 @@ class TestSkyDiveVoiceHandoff(unittest.TestCase):
             finally:
                 browser.close()
                 fs_index.close()
+
+    def test_self_window_detection_focus_guard_recall_cap_and_handoff_fast_path(self) -> None:
+        from pydantic import BaseModel
+
+        from app.tools.registry import ToolSpec
+        from app.voice.fast_path import try_instant_command
+
+        class _RivoSelfMockNative:
+            def call(
+                self,
+                command: str,
+                params: dict[str, Any] | None = None,
+                *,
+                timeout: float = 15.0,
+            ) -> dict[str, Any]:
+                if command == "status":
+                    return {
+                        "ok": True,
+                        "accessibility": True,
+                        "screen_recording": True,
+                        "display": {"scale": 2.0, "width_points": 1710, "height_points": 1112},
+                    }
+                if command == "frontmost":
+                    return {
+                        "ok": True,
+                        "app": {"name": "Python", "bundle_id": "org.python.python", "pid": 99999, "active": True},
+                        "window_title": "Rivo Voice HUD",
+                    }
+                if command == "windows":
+                    return {
+                        "ok": True,
+                        "windows": [
+                            {"app": "Python", "title": "Rivo Voice HUD", "window_id": 1},
+                            {"app": "Discord", "title": "#general", "window_id": 2},
+                        ],
+                    }
+                raise NativeError(f"Unsupported: {command}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            native = _RivoSelfMockNative()
+            perception = PerceptionEngine(ws, native=native)
+            desktop = DesktopController(native=native)
+
+            # 1. Self-window detection identifies Rivo HUD and finds Discord behind it
+            front = perception.get_active_window()
+            self.assertTrue(front.get("is_rivo_self"))
+            self.assertEqual(front["target_app_behind_rivo"]["app"], "Discord")
+
+            # 2. Refusing to focus Python/Rivo itself
+            with self.assertRaises(ValueError):
+                desktop.focus_window("Python")
+            with self.assertRaises(ValueError):
+                desktop.focus_window("Rivo")
+
+            # 3. Deterministic instant readiness check (0 LLM tokens!)
+            for phrase in ("OK can you check now", "OK can you use a handoff"):
+                fast = try_instant_command(phrase, perception=perception)
+                self.assertIsNotNone(fast)
+                assert fast is not None
+                self.assertEqual(fast["action"], "instant_handoff_check")
+                self.assertIn("ready", fast["answer"].lower())
+                self.assertIn("Discord", fast["answer"])
+
+            # Concrete task MUST NOT be caught by readiness fast-path
+            self.assertIsNone(
+                try_instant_command("use handoff to open Discord and click Settings", perception=perception)
+            )
+
+            # 4. Per-tool cap stops varied recall_memory hallucination spam AND emits visible monitor events
+            class _QueryArgs(BaseModel):
+                query: str
+
+            reg = ToolRegistry()
+            reg.register(
+                ToolSpec(
+                    name="recall_memory",
+                    description="Recall memory",
+                    args_model=_QueryArgs,
+                    handler=lambda query: [{"query": query}],
+                    risk_level="safe",
+                )
+            )
+            monitor_events: list[dict[str, Any]] = []
+
+            class _SpammyMemoryLLM:
+                model = "fake-spam"
+                def __init__(self) -> None:
+                    self.n = 0
+                def chat_messages(self, messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+                    self.n += 1
+                    if any("loop_guard_blocked" in str(m.get("content", "")) for m in messages):
+                        return {"role": "assistant", "content": "Done without spamming memory."}
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"function": {"name": "recall_memory", "arguments": {"query": f"random topic {self.n}"}}}
+                        ],
+                    }
+
+            orch = Orchestrator(
+                client=_SpammyMemoryLLM(),
+                registry=reg,
+                permissions=PermissionChecker(mode="autonomous"),
+                system_prompt="SYS",
+                on_event=monitor_events.append,
+                max_steps=8,
+            )
+            ans = orch.run("Check now")
+            self.assertEqual(ans, "Done without spamming memory.")
+            blocked_events = [
+                e for e in monitor_events
+                if e.get("type") == "tool_result" and (e.get("outcome") or {}).get("decision") == "loop_guard_blocked"
+            ]
+            self.assertEqual(len(blocked_events), 1)
+            self.assertEqual(blocked_events[0]["step"], 3)
 
 
 if __name__ == "__main__":

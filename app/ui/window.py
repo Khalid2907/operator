@@ -1068,13 +1068,16 @@ class RivoMainWindow(QMainWindow):
             "</div>"
         )
 
-        # Zero-LLM instant fast-path (~50ms, 0 tokens) for unambiguous time/date/single-app commands
+        # Zero-LLM instant fast-path (~50-200ms, 0 tokens) for unambiguous clock/handoff-check/app commands
         instant = try_instant_command(
             goal,
             desktop=self._rt.get("desktop_ctrl"),
+            perception=self._rt.get("perception"),
             permissions=self._rt.get("permissions"),
         )
         if instant is not None:
+            if instant.get("action") == "instant_handoff_check":
+                self._refresh_screen_permission_badge()
             self.monitor_view.append(
                 "<div style='color:#34d399; font-size:11px; margin:4px 0 8px 0;'>"
                 f"⚡ Instant fast-path ({html.escape(str(instant['action']))}) • 0 LLM tokens</div>"

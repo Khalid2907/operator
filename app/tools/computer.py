@@ -117,8 +117,11 @@ class RequestHumanHandoffArgs(BaseModel):
     reason: str = Field(
         ...,
         min_length=1,
-        max_length=240,
-        description="Clear explanation of what the user should do manually (e.g., sign in, solve 2FA, pick an account) before clicking Hand Back or saying 'continue'.",
+        max_length=600,
+        description=(
+            "Short blocker reason ONLY for mid-task login, password, 2FA, CAPTCHA, or payment steps. "
+            "NEVER call this tool to greet, report readiness, or ask what task the user wants."
+        ),
     )
 
 
@@ -515,25 +518,55 @@ def register_computer_tools(
         target.unlink()
         return {"deleted": str(target.relative_to(root))}
 
+    _CONVERSATIONAL_HANDOFF_HINTS = (
+        "what would you like me to do",
+        "how can i help",
+        "what should i do",
+        "ready to assist",
+        "ready to take over",
+        "permissions are enabled",
+        "permissions verified",
+    )
+    _REAL_BLOCKER_HINTS = (
+        "login", "log in", "sign in", "password", "passcode", "2fa", "two-factor",
+        "otp", "captcha", "verify you are human", "payment", "checkout", "card",
+        "account", "confirm", "manual", "تسجيل", "باسورد", "كلمة المرور", "دفع",
+    )
+
     def request_human_handoff(reason: str) -> dict[str, Any]:
-        """Pause agent execution and hand screen control to the user for manual steps (login/2FA/etc.)."""
+        """Pause agent execution ONLY for real manual blockers (login/password/2FA/payment)."""
+        trimmed = reason.strip()[:240]
+        lowered = trimmed.lower()
+        looks_conversational = any(h in lowered for h in _CONVERSATIONAL_HANDOFF_HINTS)
+        has_real_blocker = any(h in lowered for h in _REAL_BLOCKER_HINTS)
+        if looks_conversational and not has_real_blocker:
+            raise ValueError(
+                "Do NOT call request_human_handoff to report readiness or ask what task the user wants. "
+                "Reply directly in plain text instead!"
+            )
+
         if handoff is None:
-            return {"handed_off": False, "reason": reason, "note": "No interactive handoff controller attached."}
-        handoff.human_takeover(f"Your turn: {reason}")
+            return {"handed_off": False, "reason": trimmed, "note": "No interactive handoff controller attached."}
+        handoff.human_takeover(f"Your turn: {trimmed}")
         resumed = handoff.wait_if_paused(timeout_s=300.0)
         if not resumed:
-            return {"handed_off": True, "resumed": False, "status": "cancelled", "reason": reason}
+            return {"handed_off": True, "resumed": False, "status": "cancelled", "reason": trimmed}
         # Re-observe active window after the user hands control back
         front_after = ""
         try:
-            front_after = str((perception.get_active_window().get("app") or {}).get("name", ""))
+            front = perception.get_active_window()
+            if front.get("is_rivo_self") and isinstance(front.get("target_app_behind_rivo"), dict):
+                front_after = str(front["target_app_behind_rivo"].get("app", ""))
+            else:
+                front_after = str((front.get("app") or {}).get("name", ""))
         except Exception:
             pass
         return {
             "handed_off": True,
             "resumed": True,
             "frontmost_after_handoff": front_after,
-            "reason": reason,
+            "reason": trimmed,
+            "next_step_note": "If the user has not requested another action, summarize completion and stop.",
         }
 
     # Deterministic verification callbacks
@@ -691,7 +724,7 @@ def register_computer_tools(
         ),
         ToolSpec(
             name="request_human_handoff",
-            description="Pause and hand screen control to the user (e.g. for logins, passwords, 2FA, or manual selection), then resume when the user hands control back.",
+            description="ONLY call mid-task when blocked by login, password, 2FA, CAPTCHA, or payment. NEVER call to greet, confirm permissions, or ask what task the user wants.",
             args_model=RequestHumanHandoffArgs,
             handler=request_human_handoff,
             risk_level="safe",

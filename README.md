@@ -45,7 +45,7 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (74 tests)
+# Offline unit test suite (75 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard

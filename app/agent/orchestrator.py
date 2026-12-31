@@ -75,6 +75,16 @@ _SCREEN_CONTROL_TOOLS = frozenset(
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
 
+# Hard per-turn cap for read/memory/status tools so small local models cannot spiral
+# into repetitive hallucinated queries with slightly varied arguments.
+_READ_TOOL_PER_TURN_CAP: dict[str, int] = {
+    "recall_memory": 2,
+    "check_computer_permissions": 2,
+    "get_active_window": 3,
+    "list_windows": 2,
+    "list_applications": 2,
+}
+
 
 def _needs_planning(goal: str) -> bool:
     """Skip the separate Planner LLM call on short/direct requests to cut latency."""
@@ -272,14 +282,27 @@ class Orchestrator:
         if self.perception is not None:
             try:
                 front = self.perception.get_active_window()
-                app_name = str((front.get("app") or {}).get("name", ""))
-                win_title = str(front.get("window_title", ""))
-                if app_name:
+                behind = front.get("target_app_behind_rivo")
+                if front.get("is_rivo_self") and isinstance(behind, dict) and behind.get("app"):
+                    app_name = str(behind.get("app", ""))
+                    win_title = str(behind.get("title", ""))
                     self.session_state.active_app = app_name
                     if win_title:
                         self.session_state.active_window_title = win_title
                     win_part = f" | Window: {win_title}" if win_title else ""
-                    live_screen_line = f"Live desktop focus right now: App={app_name}{win_part}"
+                    live_screen_line = (
+                        f"User desktop app behind Rivo HUD: App={app_name}{win_part} "
+                        "(do NOT focus Python/Rivo itself)"
+                    )
+                else:
+                    app_name = str((front.get("app") or {}).get("name", ""))
+                    win_title = str(front.get("window_title", ""))
+                    if app_name and app_name not in {"Rivo", "Python"}:
+                        self.session_state.active_app = app_name
+                        if win_title:
+                            self.session_state.active_window_title = win_title
+                        win_part = f" | Window: {win_title}" if win_title else ""
+                        live_screen_line = f"Live desktop focus right now: App={app_name}{win_part}"
             except Exception:
                 pass
 
@@ -332,6 +355,7 @@ class Orchestrator:
         last_call_signature: str | None = None
         same_call_streak = 0
         recent_signatures: deque[str] = deque(maxlen=12)
+        tool_name_counts: dict[str, int] = {}
         turn_tainted = False
         steps_used = 0
         replanned = False
@@ -474,29 +498,42 @@ class Orchestrator:
 
                     recent_signatures.append(signature)
                     ping_pong_period = detect_ping_pong_cycle(list(recent_signatures))
+                    read_cap = _READ_TOOL_PER_TURN_CAP.get(name)
+                    per_tool_cap_exceeded = (
+                        read_cap is not None and tool_name_counts.get(name, 0) >= read_cap
+                    )
 
                     outcome: dict[str, Any]
                     if (
                         signature == last_blocked_signature
                         or same_call_streak >= 3
                         or ping_pong_period is not None
+                        or per_tool_cap_exceeded
                     ):
-                        reason_detail = (
-                            f"Ping-pong oscillation cycle (period {ping_pong_period}) detected."
-                            if ping_pong_period is not None
-                            else "Repeated identical tool call blocked by loop guard."
-                        )
+                        if per_tool_cap_exceeded:
+                            reason_detail = (
+                                f"Tool '{name}' was already called {read_cap} times in this turn."
+                            )
+                        elif ping_pong_period is not None:
+                            reason_detail = f"Ping-pong oscillation cycle (period {ping_pong_period}) detected."
+                        else:
+                            reason_detail = "Repeated identical tool call blocked by loop guard."
                         outcome = {
                             "ok": False,
                             "error": (
-                                f"{reason_detail} Do NOT repeat this tool cycle; "
-                                "try a genuinely different approach or explain the blocker clearly."
+                                f"{reason_detail} Stop calling '{name}' and reply directly to the user "
+                                "with the information you already have, or ask clearly for the next instruction."
                             ),
                             "risk_level": None,
                             "decision": "loop_guard_blocked",
                             "duration_ms": 0,
                         }
+                        safe_args_for_ui = self.redactor.redact_value(raw_args)
+                        self._emit({"type": "tool_call", "step": step, "tool": name, "args": safe_args_for_ui})
+                        self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": outcome})
+                        print(f"[Step {step}] Loop guard blocked: {name}({safe_args_for_ui}) -> {reason_detail}")
                     else:
+                        tool_name_counts[name] = tool_name_counts.get(name, 0) + 1
                         if self.handoff is not None and name in _SCREEN_CONTROL_TOOLS:
                             self.handoff.activate_screen_control(f"Running {name.replace('_', ' ')}")
                         safe_args_for_ui = self.redactor.redact_value(raw_args)
