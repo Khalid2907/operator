@@ -1,11 +1,65 @@
 from typing import Any
 
 from app.computer.session_state import ComputerSessionState
+from app.computer.system_info import discover_applications
 from app.rag.embeddings import tokenize_multilingual
 from app.tools.registry import ToolRegistry
 
-# Semantic tool domains keep the 4B local model focused on ~8-12 tools instead of 52+
+# Desktop-first semantic tool domains:
+# Real macOS screen/app control is prioritized over headless background browser scraping!
 TOOL_DOMAINS: dict[str, dict[str, Any]] = {
+    "desktop_screen": {
+        "triggers": {
+            # Screen, clicking, typing, handoff, real apps & social/media services
+            "screen", "handoff", "hand", "control", "click", "press", "type", "scroll",
+            "button", "icon", "menu", "window", "windows", "app", "apps", "application",
+            "open", "launch", "focus", "switch", "account", "chat", "message", "send",
+            "play", "music", "video", "youtube", "discord", "whatsapp", "telegram",
+            "spotify", "instagram", "twitter", "gmail", "mail", "messages", "notes",
+            "notion", "figma", "slack", "finder", "calculator", "safari", "chrome",
+            "brave", "firefox", "arc", "terminal", "vscode", "cursor", "xcode",
+            "settings", "screenshot", "capture", "see", "look", "visible", "show",
+            "where", "highlight", "point", "annotate", "guide", "here", "ocr",
+            "vision", "accessibility", "tree", "element", "ui", "shortcut", "hotkey",
+            "tab", "clipboard", "notify", "notification",
+            "شاشه", "سكرين", "زرار", "دوس", "اضغط", "اكتب", "افتح", "تطبيق",
+            "برنامج", "رساله", "ديسكورد", "واتساب", "تليجرام", "يوتيوب", "سفاري",
+            "كروم", "فين", "وريني", "تحكم",
+        },
+        "tools": [
+            "focus_window",
+            "open_browser_tab",
+            "click_on_screen",
+            "type_text",
+            "press_key",
+            "scroll",
+            "capture_screen",
+            "inspect_accessibility_tree",
+            "ground_ui_target",
+            "annotate_screen",
+            "request_human_handoff",
+            "check_computer_permissions",
+        ],
+    },
+    "desktop_utilities": {
+        "triggers": {
+            "shortcut", "hotkey", "cmd", "command", "clipboard", "copy", "paste",
+            "notify", "notification", "running", "active", "frontmost", "tab",
+        },
+        "tools": [
+            "open_application",
+            "open_browser_tab",
+            "open_url",
+            "get_active_window",
+            "list_windows",
+            "list_running_apps",
+            "press_shortcut",
+            "send_notification",
+            "set_clipboard",
+            "ocr_screenshot",
+            "analyze_screen",
+        ],
+    },
     "filesystem": {
         "triggers": {
             "file", "files", "folder", "folders", "directory", "dir", "workspace",
@@ -26,74 +80,27 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
             "filesystem_search_index",
         ],
     },
-    "browser_auto": {
+    # Background headless browser ONLY for explicit web research / scraping / URL text extraction
+    "web_research": {
         "triggers": {
-            "http", "https", "www", "url", "website", "webpage", "web", "site", "page",
-            "navigate", "browse", "browser", "search", "google", "duckduckgo", "wikipedia",
-            "scrape", "extract", "link", "links", "dom", "html", "form", "title", "fill",
-            "موقع", "نت", "بحث", "صفحه", "رابط", "لينك", "متصفح",
+            "http", "https", "www", "url", "webpage", "website", "scrape", "extract",
+            "fetch", "research", "duckduckgo", "wikipedia", "html", "dom", "links",
+            "navigate", "browse", "title", "article", "news",
+            "موقع", "صفحه", "رابط", "لينك", "بحث",
         },
         "tools": [
             "browser_navigate",
             "browser_search",
             "browser_read_page",
             "browser_click",
-            "browser_fill",
             "browser_screenshot",
             "fetch_webpage",
             "extract_links",
         ],
     },
-    "desktop_apps": {
-        "triggers": {
-            "app", "apps", "application", "applications", "open", "launch", "focus",
-            "window", "windows", "safari", "chrome", "brave", "firefox", "arc",
-            "calculator", "notes", "finder", "terminal", "tab", "shortcut", "hotkey",
-            "cmd", "command", "notify", "notification", "clipboard", "copy", "paste",
-            "افتح", "تطبيق", "برنامج", "تاب", "سفاري", "كروم",
-        },
-        "tools": [
-            "focus_window",
-            "open_application",
-            "open_browser_tab",
-            "open_url",
-            "get_active_window",
-            "list_windows",
-            "list_running_apps",
-            "press_shortcut",
-            "send_notification",
-            "set_clipboard",
-        ],
-    },
-    "perception_ui": {
-        "triggers": {
-            "screen", "screenshot", "capture", "see", "look", "visible", "display",
-            "ocr", "vision", "image", "png", "button", "click", "type", "press",
-            "scroll", "accessibility", "tree", "element", "ui", "interface", "ground",
-            "show", "where", "highlight", "point", "annotate", "guide", "here",
-            "شاشه", "سكرين", "صوره", "زرار", "دوس", "اضغط", "اكتب", "فين", "وريني",
-        },
-        "tools": [
-            "click_on_screen",
-            "ground_ui_target",
-            "annotate_screen",
-            "get_active_window",
-            "inspect_accessibility_tree",
-            "find_ui_element",
-            "click_element",
-            "type_text",
-            "press_key",
-            "scroll",
-            "capture_screen",
-            "ocr_screenshot",
-            "analyze_screen",
-            "click_coordinates",
-            "check_computer_permissions",
-        ],
-    },
     "system_info": {
         "triggers": {
-            "system", "mac", "macbook", "hardware", "cpu", "ram", "memory", "disk",
+            "system", "mac", "macbook", "hardware", "cpu", "ram", "disk",
             "storage", "battery", "macos", "version", "specs", "installed", "permissions",
             "tcc", "status", "resources", "process", "processes",
             "جهاز", "ماك", "رام", "مساحه", "مواصفات", "صلاحيات",
@@ -122,7 +129,7 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
     "memory": {
         "triggers": {
             "remember", "memory", "memories", "recall", "forget", "save", "preference",
-            "profile", "know", "about", "project", "agency", "history", "fact",
+            "profile", "know", "about", "project", "agency", "history", "fact", "who",
             "افتكر", "ذاكره", "احفظ", "تعرف", "مشروع", "وكاله",
         },
         "tools": [
@@ -135,7 +142,7 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
     "rag": {
         "triggers": {
             "doc", "docs", "document", "documents", "knowledge", "rag", "summarize",
-            "notes", "report", "workspace", "search", "index",
+            "notes", "report", "workspace", "index",
             "مستند", "مستندات", "ملخص",
         },
         "tools": [
@@ -147,34 +154,49 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Fallback core subset when a goal is generic / conversational
+# Fallback core prioritizes REAL desktop control & local tools (NO invisible headless browser!)
 _FALLBACK_CORE = [
+    "focus_window",
+    "click_on_screen",
+    "get_active_window",
+    "check_computer_permissions",
+    "request_human_handoff",
     "list_directory",
-    "read_file",
     "recall_memory",
-    "browser_search",
-    "open_application",
     "get_system_info",
 ]
 
-# Planner category -> tool router domains
 _PLANNER_DOMAIN_MAP: dict[str, list[str]] = {
     "filesystem": ["filesystem"],
-    "browser": ["browser_auto"],
-    "desktop": ["desktop_apps", "perception_ui"],
+    "browser": ["web_research"],
+    "desktop": ["desktop_screen", "desktop_utilities"],
 }
+
+
+def _installed_app_tokens() -> set[str]:
+    """Dynamically learn installed macOS app names so any app routes to real desktop control."""
+    try:
+        names = set()
+        for app in discover_applications():
+            for tok in tokenize_multilingual(app["name"]):
+                if len(tok) >= 4:
+                    names.add(tok)
+        return names
+    except Exception:
+        return set()
 
 
 class ToolRouter:
     """Dynamically selects the minimal high-relevance tool subset for each turn.
 
-    Cutting 52+ schemas down to ~8-12 tools reduces prompt tokens by ~70-80% and
-    significantly improves prefill latency and tool-selection precision on 4B models.
+    Prioritizes REAL macOS desktop/screen control for apps, clicking, messaging, and
+    logged-in workflows, reserving headless `browser_*` strictly for read-only web research.
     """
 
     def __init__(self, registry: ToolRegistry, *, max_tools: int = 12) -> None:
         self.registry = registry
         self.max_tools = max(6, max_tools)
+        self._app_tokens = _installed_app_tokens()
 
     def route(
         self,
@@ -184,47 +206,52 @@ class ToolRouter:
         plan_categories: list[str] | None = None,
         extra_tools: set[str] | None = None,
     ) -> list[str]:
-        """Return ordered registered tool names best matching the current goal and context."""
         available = set(self.registry.list_tools())
         if len(available) <= self.max_tools:
             return self.registry.list_tools()
 
         tokens = set(tokenize_multilingual(goal))
         lowered = goal.lower()
-        if "http://" in lowered or "https://" in lowered:
+        has_explicit_url = ("http://" in lowered) or ("https://" in lowered)
+        if has_explicit_url:
             tokens.add("url")
 
         # Score each domain by trigger overlap
-        domain_scores: list[tuple[str, int]] = []
+        merged_scores: dict[str, int] = {}
         for domain, cfg in TOOL_DOMAINS.items():
             triggers: set[str] = cfg["triggers"]
             hits = len(tokens & triggers)
             if hits > 0:
-                domain_scores.append((domain, hits))
+                merged_scores[domain] = merged_scores.get(domain, 0) + hits
+
+        # Mentioning ANY installed macOS desktop app strongly boosts real desktop screen control!
+        app_hits = len(tokens & self._app_tokens)
+        if app_hits > 0:
+            merged_scores["desktop_screen"] = merged_scores.get("desktop_screen", 0) + (app_hits * 3)
+
+        # If user asks to click/type/open an app/message/switch account, suppress headless browser
+        # so the 4B model NEVER falls back to an invisible logged-out temp Chrome!
+        desktop_action_words = {
+            "click", "press", "type", "screen", "handoff", "discord", "whatsapp",
+            "telegram", "spotify", "notes", "finder", "calculator", "account",
+            "chat", "message", "send", "switch", "دوس", "اضغط", "شاشه", "ديسكورد", "واتساب",
+        }
+        if (tokens & desktop_action_words) and not has_explicit_url:
+            merged_scores.pop("web_research", None)
 
         # Include domains requested by structured planner steps
-        planned_domains: set[str] = set()
         for cat in plan_categories or []:
-            planned_domains.update(_PLANNER_DOMAIN_MAP.get(cat, []))
-        for dom in planned_domains:
-            if not any(d == dom for d, _ in domain_scores):
-                domain_scores.append((dom, 2))
+            for dom in _PLANNER_DOMAIN_MAP.get(cat, []):
+                merged_scores[dom] = merged_scores.get(dom, 0) + 2
 
-        # Include active session domain continuity (e.g. follow-up "click that link")
+        # Include active session domain continuity
         if session_state is not None:
-            if session_state.last_browser_url and any(
-                w in tokens for w in {"click", "link", "page", "fill", "read", "screenshot", "scroll", "back", "next"}
-            ):
-                domain_scores.append(("browser_auto", 2))
             if session_state.last_screenshot_path and any(
                 w in tokens for w in {"ocr", "text", "analyze", "screenshot", "see", "image", "click"}
             ):
-                domain_scores.append(("perception_ui", 2))
+                merged_scores["desktop_screen"] = merged_scores.get("desktop_screen", 0) + 2
+                merged_scores["desktop_utilities"] = merged_scores.get("desktop_utilities", 0) + 2
 
-        # Deduplicate & sort domains by descending score
-        merged_scores: dict[str, int] = {}
-        for dom, sc in domain_scores:
-            merged_scores[dom] = merged_scores.get(dom, 0) + sc
         ranked_domains = sorted(merged_scores.items(), key=lambda x: x[1], reverse=True)
 
         selected: list[str] = []
@@ -233,16 +260,13 @@ class ToolRouter:
             if name in available and name not in selected:
                 selected.append(name)
 
-        # Always keep explicitly discovered/requested tools first
         for name in sorted(extra_tools or set()):
             _add(name)
 
-        # Always include discover_tools escape hatch if registered
         if "discover_tools" in available:
             _add("discover_tools")
 
         if ranked_domains:
-            # Take top 2 matching domains cleanly (prevents schema bloat on ambiguous words)
             for dom, _ in ranked_domains[:2]:
                 for tname in TOOL_DOMAINS[dom]["tools"]:
                     if len(selected) >= self.max_tools:
