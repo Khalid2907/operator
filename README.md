@@ -10,7 +10,12 @@ A locally running **voice-controlled AI desktop agent** built with Python, Ollam
 - **Formatted Markdown UI (`app/ui/markdown_render.py`):** Renders real HTML tables, lists, code blocks, and structured Execution Monitor cards.
 - **Structured Personal Memory & Isolated Private Vault (`app/memory/`, `app/security/vault.py`):** Personal memory, SQLite DB, and future training/voice datasets live strictly **outside the Git repository** in `~/.rivo-private/` (`chmod 700` dirs / `chmod 600` files), protected by hardened `.gitignore` rules and automated Git `pre-commit` & `pre-push` privacy hooks (`scripts/privacy_guard.py` + `./scripts/install_git_hooks.sh`) that block private paths, credentials, audio/DB files, and local-only blocklist terms from ever entering public GitHub.
 - **4B Model & Agent Intelligence Engine (`app/tools/router.py`, `app/llm/profiles.py`, `app/agent/context.py`):** Dynamic intent-based tool routing (prunes `56` tools down to `~4–12` relevant tools per turn with on-demand `discover_tools` expansion — cutting `qwen3.5:4b` prompt tokens by **`79.9%`** and cutting single-turn latency **`4.31×`** on Apple M5), Qwen 3.5 XML-safe deterministic inference profiles (`repeat_penalty=1.0`), multi-turn sliding-window conversation history, tool output compaction, alias auto-repair, hybrid 3-tier UI grounding (`ground_ui_target`), dynamic failure replanning, and SQLite token/speed telemetry.
-- **SkyDive-Style Voice & Computer Handoff (`app/computer/handoff.py`, `app/ui/screen_overlay.py`, `app/ui/voice_hud.py`):** Seamless Human ↔ Agent screen control with click-through full-screen glowing control border, animated target rings & `annotate_screen` visual callouts, one-call `click_on_screen` (AX → Retina OCR → click), automatic physical mouse takeover detection, `Take Over` / `Hand Back` pill buttons, live mid-action voice redirection (`Ctrl+Space` while Rivo is acting), bilingual spoken handoff commands (`pause`/`continue`/`استنى`/`كمل`), and live frontmost-window context injection.
+- **SkyDive-Style Voice & Computer Handoff (`app/computer/handoff.py`, `app/ui/screen_overlay.py`, `app/ui/voice_hud.py`):** Seamless Human ↔ Agent screen control with click-through full-screen glowing control border (auto-paused during `capture_screen` so overlay text never pollutes Vision OCR), animated target rings & `annotate_screen` visual callouts, one-call `click_on_screen` (AX → Retina OCR → click), automatic physical mouse takeover detection, `Take Over` / `Hand Back` pill buttons, live mid-action voice redirection (`Ctrl+Space` while Rivo is acting), bilingual spoken handoff commands (`pause`/`continue`/`استنى`/`كمل`), and live frontmost-window context injection.
+- **Reference-Engineered Security, Native macOS & 4B Reliability Upgrades (`docs/research/REFERENCES_ANALYSIS.md`):**
+  - **Stable Local Code Signing (`scripts/local_signing_identity.sh`, `scripts/Rivo.entitlements`):** Persistent local signing identity so macOS TCC permissions (`Accessibility`, `Screen Recording`, `Microphone`, `Speech Recognition`) survive `/Applications/Rivo.app` rebuilds.
+  - **Hardened Native Swift Control & Audio (`rivo_computer.swift`, `macos_speech.swift`):** `AXManualAccessibility` for Electron/Chromium apps (`Discord`, `Chrome`, `VS Code`, `Notion`), complete `NSSecureTextField` (`role` + `subrole`) & `IsSecureEventInputEnabled()` password blocking, Carbon TIS Arabic/non-Latin keyboard layout shortcut resolution, isolated `CGEventSource(.privateState)` events, hybrid AX-first + `multiline_safe` (`Shift+Return`) typing, and AirPods-safe `inputFormat` + hardware voice processing (AEC).
+  - **Prompt-Injection & Secret Defense (`app/security/untrusted.py`, `app/security/redactor.py`, `app/security/permissions.py`):** Per-call random-nonce external content fencing, ChatML/Llama special-token & homoglyph stripping, web turn-taint permission escalation, context-aware semantic UI risk gates (`Delete`/`Send`/`Buy`/`Pay`/`Cmd+Q` always prompt even in `autonomous` mode), and value-based + regex runtime secret redaction before SQLite/UI logging.
+  - **4B Agent Loop, Progressive `SKILL.md` Playbooks, Echo Rejection & Fast-Path (`app/skills/`, `app/voice/fast_path.py`):** Single-system-message folding for Qwen 3.5, Qwen `/think` scrubbing, period-2/3 ping-pong loop detector, plain-text tool-call repair promoter, bounded daemon tool timeouts, on-demand `read_skill(name)` playbooks, software TTS echo rejection, and permission-aware zero-LLM instant commands (`~50 ms`, `0` tokens).
 
 ## Quick Start
 ```bash
@@ -40,17 +45,17 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (60 tests)
+# Offline unit test suite (74 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard
 python -m tests.eval_suite
 ```
 
-## Registered Tools (57)
+## Registered Tools (58)
 | Category | Tools | Default Risk / Autonomy Policy |
 | --- | --- | --- |
-| **System & Discovery** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows`, `discover_tools` | Safe (`screen_observation`) |
+| **System, Discovery & Skills** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows`, `discover_tools`, `read_skill` | Safe (`screen_observation`) |
 | **Perception, Guidance & Handoff** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `ground_ui_target`, `annotate_screen`, `request_human_handoff`, `inspect_accessibility_tree`, `find_ui_element` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
 | **Desktop Control** | `focus_window`, `open_application`, `open_browser_tab`, `open_url`, `get_active_app`, `list_running_apps`, `take_screenshot`, `send_notification`, `set_clipboard` | Safe (`app_launch` / `screen_observation`, fixed argv, no shell) |
 | **Direct Input & Screen Clicking** | `click_on_screen`, `click_element`, `click_coordinates`, `type_text`, `press_key`, `press_shortcut`, `scroll` | Approval required in `balanced`/`assisted`; auto in `autonomous` (`input_control`) |
