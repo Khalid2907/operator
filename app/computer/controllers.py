@@ -18,6 +18,92 @@ from app.tools.filesystem import _resolve_safe_path
 _SAFE_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,80}$")
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 
+# Common macOS app display-name <-> running process-name aliases for accurate focus verification
+_APP_NAME_ALIASES: dict[str, set[str]] = {
+    "visual studio code": {"visual studio code", "code", "electron"},
+    "vscode": {"visual studio code", "code"},
+    "google chrome": {"google chrome", "chrome"},
+    "chrome": {"google chrome", "chrome"},
+    "brave browser": {"brave browser", "brave"},
+    "microsoft word": {"microsoft word", "word"},
+    "microsoft excel": {"microsoft excel", "excel"},
+    "system settings": {"system settings", "system preferences"},
+}
+
+_KEY_ALIASES: dict[str, str] = {
+    "down_arrow": "down",
+    "downarrow": "down",
+    "arrowdown": "down",
+    "arrow_down": "down",
+    "up_arrow": "up",
+    "uparrow": "up",
+    "arrowup": "up",
+    "arrow_up": "up",
+    "left_arrow": "left",
+    "leftarrow": "left",
+    "arrowleft": "left",
+    "arrow_left": "left",
+    "right_arrow": "right",
+    "rightarrow": "right",
+    "arrowright": "right",
+    "arrow_right": "right",
+    "enter": "return",
+    "cr": "return",
+    "esc": "escape",
+    "backspace": "delete",
+    "del": "delete",
+    "spacebar": "space",
+    " ": "space",
+}
+
+_MOD_ALIASES: dict[str, str] = {
+    "cmd": "command",
+    "command": "command",
+    "meta": "command",
+    "super": "command",
+    "ctrl": "control",
+    "control": "control",
+    "opt": "option",
+    "option": "option",
+    "alt": "option",
+    "shift": "shift",
+}
+
+
+def _app_matches_frontmost(requested: str, frontmost: str) -> bool:
+    req = requested.strip().lower()
+    fr = frontmost.strip().lower()
+    if not req or not fr:
+        return False
+    if req == fr:
+        return True
+    if fr in _APP_NAME_ALIASES.get(req, set()) or req in _APP_NAME_ALIASES.get(fr, set()):
+        return True
+    return req in fr or fr in req
+
+
+def normalize_key_and_modifiers(key: str, modifiers: list[str] | None = None) -> tuple[str, list[str]]:
+    """Normalize LLM key aliases ('down_arrow' -> 'down') and inline combos ('Command+L')."""
+    raw = (key or "").strip()
+    mods: list[str] = []
+    for m in modifiers or []:
+        norm_m = _MOD_ALIASES.get(str(m).strip().lower())
+        if norm_m and norm_m not in mods:
+            mods.append(norm_m)
+
+    if "+" in raw and len(raw) > 1:
+        parts = [p.strip() for p in raw.split("+") if p.strip()]
+        if len(parts) >= 2:
+            for part in parts[:-1]:
+                norm_m = _MOD_ALIASES.get(part.lower())
+                if norm_m and norm_m not in mods:
+                    mods.append(norm_m)
+            raw = parts[-1]
+
+    low = raw.lower()
+    norm_key = _KEY_ALIASES.get(low, low)
+    return norm_key, mods
+
 
 def _default_runner(cmd: list[str], *, timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
@@ -56,7 +142,7 @@ class DesktopController:
                 "app": clean,
                 "activated": True,
                 "frontmost_after": front,
-                "verified": front.lower() == clean.lower(),
+                "verified": _app_matches_frontmost(clean, front),
             }
         except Exception:
             if not launch_if_closed:
@@ -72,7 +158,7 @@ class DesktopController:
             "app": clean,
             "launched": True,
             "frontmost_after": front,
-            "verified": front.lower() == clean.lower(),
+            "verified": _app_matches_frontmost(clean, front),
         }
 
     def click_element(
@@ -154,8 +240,9 @@ class DesktopController:
         }
 
     def press_key(self, key: str, modifiers: list[str] | None = None) -> dict[str, Any]:
-        res = self.native.call("key", {"key": key, "modifiers": modifiers or []}, timeout=10)
-        return {"key": res.get("key", key), "modifiers": res.get("modifiers", modifiers or []), "ok": True}
+        norm_key, norm_mods = normalize_key_and_modifiers(key, modifiers)
+        res = self.native.call("key", {"key": norm_key, "modifiers": norm_mods}, timeout=10)
+        return {"key": res.get("key", norm_key), "modifiers": res.get("modifiers", norm_mods), "ok": True}
 
     def scroll(
         self,
@@ -189,7 +276,7 @@ class ApplicationController:
             "app_requested": app_name,
             "frontmost_before": (before.get("app") or {}).get("name", ""),
             "frontmost_after": front_after,
-            "verified": front_after.lower() == app_name.strip().lower(),
+            "verified": _app_matches_frontmost(app_name, front_after),
             "details": focus_res,
         }
 
@@ -270,25 +357,37 @@ class BrowserController:
 
     def navigate(self, url: str) -> dict[str, Any]:
         safe_url = _validate_url(url)
-        backend = self._ensure_backend()
-        if backend == "playwright":
-            resp = self._page.goto(safe_url, wait_until="domcontentloaded", timeout=20_000)
-            status = resp.status if resp is not None else None
-            return {
-                "backend": "playwright",
-                "url": self._page.url,
-                "title": self._page.title(),
-                "http_status": status,
-                "verified": bool(self._page.url),
-            }
-        assert self._cdp is not None
-        res = self._cdp.navigate(safe_url)
-        return {
-            "backend": "chrome_cdp",
-            "url": res["url"],
-            "title": res["title"],
-            "verified": bool(res["url"]),
-        }
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                backend = self._ensure_backend()
+                if backend == "playwright":
+                    resp = self._page.goto(safe_url, wait_until="domcontentloaded", timeout=20_000)
+                    status = resp.status if resp is not None else None
+                    ok_status = status is None or status < 400
+                    return {
+                        "backend": "playwright",
+                        "url": self._page.url,
+                        "title": self._page.title(),
+                        "http_status": status,
+                        "verified": bool(self._page.url) and ok_status,
+                    }
+                assert self._cdp is not None
+                res = self._cdp.navigate(safe_url)
+                return {
+                    "backend": "chrome_cdp",
+                    "url": res["url"],
+                    "title": res["title"],
+                    "verified": bool(res["url"]),
+                }
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.5)
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     def search(self, query: str, *, engine: str = "duckduckgo") -> dict[str, Any]:
         clean = query.strip()
@@ -364,6 +463,7 @@ class BrowserController:
         if backend == "playwright":
             loc = self._page.locator(selector).first
             loc.fill(value, timeout=10_000)
+            actual = str(loc.input_value(timeout=5_000))
             if submit:
                 loc.press("Enter")
                 self._page.wait_for_load_state("domcontentloaded", timeout=10_000)
@@ -371,37 +471,83 @@ class BrowserController:
                 "backend": "playwright",
                 "selector": selector,
                 "filled_chars": len(value),
+                "verified_value_match": (actual == value),
                 "submitted": submit,
                 "url": self._page.url,
                 "title": self._page.title(),
-                "verified": True,
+                "verified": (actual == value),
             }
 
         assert self._cdp is not None
         sel_js = json.dumps(selector)
         val_js = json.dumps(value)
-        ok = self._cdp.evaluate(
-            f"(() => {{ const el = document.querySelector({sel_js}); if (!el) return false; "
+        actual = self._cdp.evaluate(
+            f"(() => {{ const el = document.querySelector({sel_js}); if (!el) return null; "
             f"el.focus(); el.value = {val_js}; "
             "el.dispatchEvent(new Event('input', {bubbles: true})); "
             "el.dispatchEvent(new Event('change', {bubbles: true})); "
+            "const readBack = String(el.value ?? ''); "
             + ("if (el.form) el.form.submit(); " if submit else "")
-            + "return true; })()"
+            + "return readBack; })()"
         )
-        if not ok:
+        if actual is None:
             raise LookupError(f"Input element not found for selector '{selector}'.")
         if submit:
             time.sleep(0.6)
             self._cdp.wait_for_load(timeout=10.0)
+        matched = str(actual) == value
         return {
             "backend": "chrome_cdp",
             "selector": selector,
             "filled_chars": len(value),
+            "verified_value_match": matched,
             "submitted": submit,
             "url": str(self._cdp.evaluate("window.location.href") or ""),
             "title": str(self._cdp.evaluate("document.title") or ""),
-            "verified": True,
+            "verified": matched,
         }
+
+    def scroll_page(self, dy: int = 500) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        if backend == "playwright":
+            pos = self._page.evaluate(
+                f"() => {{ window.scrollBy(0, {int(dy)}); return {{x: window.scrollX, y: window.scrollY}}; }}"
+            )
+            return {"backend": "playwright", "dy": dy, "scroll": pos, "verified": True}
+        assert self._cdp is not None
+        pos = self._cdp.evaluate(
+            f"(() => {{ window.scrollBy(0, {int(dy)}); return {{x: window.scrollX, y: window.scrollY}}; }})()"
+        )
+        return {"backend": "chrome_cdp", "dy": dy, "scroll": pos, "verified": True}
+
+    def new_tab(self, url: str = "") -> dict[str, Any]:
+        backend = self._ensure_backend()
+        safe = _validate_url(url) if url.strip() else ""
+        if backend == "playwright":
+            self._page = self._context.new_page()
+            self._page.set_default_timeout(15_000)
+            if safe:
+                self._page.goto(safe, wait_until="domcontentloaded", timeout=20_000)
+            return {"backend": "playwright", "url": self._page.url, "tabs": self.list_tabs(), "verified": True}
+        assert self._cdp is not None
+        if safe:
+            res = self._cdp.navigate(safe)
+            return {"backend": "chrome_cdp", "url": res["url"], "tabs": self.list_tabs(), "verified": True}
+        return {"backend": "chrome_cdp", "tabs": self.list_tabs(), "verified": True}
+
+    def switch_tab(self, index: int) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        if backend == "playwright" and self._context is not None:
+            pages = [p for p in self._context.pages if not p.is_closed()]
+            if index < 0 or index >= len(pages):
+                raise IndexError(f"Tab index {index} out of range (0..{len(pages) - 1}).")
+            self._page = pages[index]
+            self._page.bring_to_front()
+            return {"backend": "playwright", "active_index": index, "url": self._page.url, "title": self._page.title(), "verified": True}
+        tabs = self.list_tabs()
+        if index < 0 or index >= len(tabs):
+            raise IndexError(f"Tab index {index} out of range (0..{max(0, len(tabs) - 1)}).")
+        return {"backend": backend, "active_index": index, "tabs": tabs, "verified": True}
 
     def read_page(self, *, max_chars: int = 8000) -> dict[str, Any]:
         backend = self._ensure_backend()

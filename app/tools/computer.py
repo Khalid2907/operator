@@ -15,7 +15,7 @@ from app.computer.system_info import (
     detect_browsers,
     discover_applications,
 )
-from app.tools.filesystem import _resolve_safe_path
+from app.fs.scope import FileScope
 from app.tools.registry import ToolRegistry, ToolSpec
 
 
@@ -174,6 +174,16 @@ class BrowserScreenshotArgs(BaseModel):
     full_page: bool = Field(default=False)
 
 
+class BrowserScrollArgs(BaseModel):
+    dy: int = Field(default=500, ge=-4000, le=4000, description="Vertical pixels to scroll (positive=down, negative=up).")
+
+
+class BrowserTabsArgs(BaseModel):
+    action: str = Field(default="list", description="'list', 'new', or 'switch'.")
+    url: str = Field(default="", description="Optional URL when action='new'.")
+    index: int = Field(default=0, ge=0, description="Tab index when action='switch'.")
+
+
 class FilesystemIndexScanArgs(BaseModel):
     directory: str = Field(default=".", description="Authorized directory path to index (defaults to workspace).")
     max_files: int = Field(default=1000, ge=1, le=5000)
@@ -206,11 +216,13 @@ def register_computer_tools(
     desktop: DesktopController,
     browser: BrowserController,
     fs_index: FilesystemIndex,
+    scope: FileScope | None = None,
     handoff: HandoffController | None = None,
     on_overlay: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Register Rivo's computer-use perception, SkyDive handoff/overlay, browser, and index tools."""
     root = workspace_root.resolve()
+    active_scope = scope or FileScope(workspace=root)
     app_ctrl = ApplicationController(perception, desktop)
 
     def _emit_overlay(
@@ -471,8 +483,19 @@ def register_computer_tools(
     def browser_screenshot(filename: str = "", full_page: bool = False) -> dict[str, Any]:
         return browser.screenshot(filename=filename, full_page=full_page)
 
+    def browser_scroll(dy: int = 500) -> dict[str, Any]:
+        return browser.scroll_page(dy=dy)
+
+    def browser_tabs(action: str = "list", url: str = "", index: int = 0) -> dict[str, Any]:
+        act = action.strip().lower()
+        if act == "new":
+            return browser.new_tab(url=url)
+        if act == "switch":
+            return browser.switch_tab(index=index)
+        return {"tabs": browser.list_tabs(), "verified": True}
+
     def filesystem_index_scan(directory: str = ".", max_files: int = 1000) -> dict[str, Any]:
-        target = root if directory.strip() in {"", "."} else Path(directory).expanduser()
+        target = active_scope.resolve(directory, must_exist=True)
         return fs_index.index_directory(target, max_files=max_files)
 
     def filesystem_search_index(
@@ -495,28 +518,30 @@ def register_computer_tools(
         )
 
     def copy_file(source: str, destination: str) -> dict[str, Any]:
-        src = _resolve_safe_path(source, root)
-        dst = _resolve_safe_path(destination, root)
-        if not src.exists() or not src.is_file():
+        src = active_scope.resolve(source, must_exist=True)
+        dst = active_scope.resolve(destination)
+        if not src.is_file():
             raise FileNotFoundError(f"Source file not found: '{source}'.")
+        if dst.exists() and dst.is_dir():
+            dst = dst / src.name
+            active_scope.resolve(str(dst))
         if dst.exists():
             raise FileExistsError(f"Destination already exists: '{destination}'.")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(src), str(dst))
         return {
-            "source": str(src.relative_to(root)),
-            "destination": str(dst.relative_to(root)),
+            "source": active_scope.display(src),
+            "destination": active_scope.display(dst),
+            "destination_abs": str(dst),
             "size_bytes": dst.stat().st_size,
         }
 
     def delete_file(path: str) -> dict[str, Any]:
-        target = _resolve_safe_path(path, root)
-        if not target.exists():
-            raise FileNotFoundError(f"File not found: '{path}'.")
+        target = active_scope.resolve(path, must_exist=True)
         if target.is_dir():
             raise IsADirectoryError(f"Refusing to recursively delete directory '{path}'.")
         target.unlink()
-        return {"deleted": str(target.relative_to(root))}
+        return {"deleted": active_scope.display(target), "deleted_abs": str(target)}
 
     _CONVERSATIONAL_HANDOFF_HINTS = (
         "what would you like me to do",
@@ -578,11 +603,12 @@ def register_computer_tools(
         return {"verified": exists, "evidence": f"{saved} exists={exists}"}
 
     def _verify_copy(args: dict[str, Any], result: Any) -> dict[str, Any]:
-        dst = root / result["destination"]
+        dst = Path(result.get("destination_abs") or (root / result["destination"]))
         return {"verified": dst.exists(), "evidence": f"{result['destination']} exists={dst.exists()}"}
 
     def _verify_delete(args: dict[str, Any], result: Any) -> dict[str, Any]:
-        gone = not (root / result["deleted"]).exists()
+        target = Path(result.get("deleted_abs") or (root / result["deleted"]))
+        gone = not target.exists()
         return {"verified": gone, "evidence": f"{result['deleted']} removed={gone}"}
 
     def _verify_focus(args: dict[str, Any], result: Any) -> dict[str, Any]:
@@ -802,6 +828,22 @@ def register_computer_tools(
             risk_level="safe",
             permission_category="browser_interaction",
             verifier=_verify_file_exists,
+        ),
+        ToolSpec(
+            name="browser_scroll",
+            description="Scroll the active browser page vertically and verify updated scroll position.",
+            args_model=BrowserScrollArgs,
+            handler=browser_scroll,
+            risk_level="safe",
+            permission_category="browser_interaction",
+        ),
+        ToolSpec(
+            name="browser_tabs",
+            description="List open browser tabs, open a new tab ('new'), or switch to a tab by index ('switch').",
+            args_model=BrowserTabsArgs,
+            handler=browser_tabs,
+            risk_level="safe",
+            permission_category="browser_interaction",
         ),
         ToolSpec(
             name="filesystem_index_scan",

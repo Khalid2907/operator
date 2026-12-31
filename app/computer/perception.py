@@ -66,9 +66,14 @@ class PerceptionEngine:
         self.native: NativeBackend = native or NativeBridge()
         self.ollama = ollama_client
         self._runner = runner
+        self._perm_cache: tuple[float, dict[str, Any]] | None = None
+        self._win_cache: tuple[float, bool, dict[str, Any]] | None = None
 
     def check_permissions(self, *, prompt: bool = False) -> dict[str, Any]:
         """Inspect current macOS TCC permissions and available perception backends."""
+        now = time.monotonic()
+        if not prompt and self._perm_cache is not None and (now - self._perm_cache[0]) < 1.5:
+            return dict(self._perm_cache[1])
         status: dict[str, Any] = {
             "accessibility": False,
             "screen_recording": False,
@@ -113,6 +118,8 @@ class PerceptionEngine:
                 "Screen & System Audio Recording to capture desktop screenshots and read CGWindow titles."
             )
         status["remediation"] = remediation
+        if not prompt:
+            self._perm_cache = (time.monotonic(), dict(status))
         return status
 
     def get_active_window(self) -> dict[str, Any]:
@@ -152,7 +159,18 @@ class PerceptionEngine:
 
     def list_windows(self, *, on_screen_only: bool = True) -> dict[str, Any]:
         """List desktop windows (bounds & owning apps always available; titles require Screen Recording)."""
-        return self.native.call("windows", {"on_screen_only": on_screen_only}, timeout=10)
+        now = time.monotonic()
+        if self._win_cache is not None and self._win_cache[1] == on_screen_only and (now - self._win_cache[0]) < 1.5:
+            return dict(self._win_cache[2])
+        res = self.native.call("windows", {"on_screen_only": on_screen_only}, timeout=10)
+        self._win_cache = (now, on_screen_only, dict(res))
+        return res
+
+    @staticmethod
+    def compare_screen_state(before_sha256: str, after_sha256: str) -> dict[str, Any]:
+        """Compare two screenshot fingerprints to verify whether a UI action changed the screen."""
+        changed = bool(before_sha256 and after_sha256 and before_sha256 != after_sha256)
+        return {"changed": changed, "before_sha256": before_sha256, "after_sha256": after_sha256}
 
     def capture_screen(
         self,
