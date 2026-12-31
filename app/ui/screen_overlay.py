@@ -6,13 +6,14 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from app.computer.handoff import HandoffState
+from app.ui.theme import RivoTokens
 
 _BORDER_COLORS: dict[HandoffState, str] = {
     "idle": "#000000",
-    "agent_acting": "#8b5cf6",
-    "paused_human": "#10b981",
-    "waiting_approval": "#f59e0b",
-    "cancelled": "#ef4444",
+    "agent_acting": RivoTokens.DEEP_FOCUS,
+    "paused_human": RivoTokens.SIGNAL_MINT,
+    "waiting_approval": RivoTokens.SIGNAL_AMBER,
+    "cancelled": RivoTokens.SIGNAL_ROSE,
 }
 
 
@@ -184,12 +185,12 @@ class ScreenOverlayHUD(QWidget):
             tw = fm.horizontalAdvance(badge_text) + 28
             bx = (rect.width() - tw) / 2.0
             by = 34.0
-            bg = QColor(15, 19, 28, 225)
+            bg = QColor(11, 14, 21, 232)
             painter.setPen(QPen(base, 1.5))
             painter.setBrush(bg)
-            painter.drawRoundedRect(QRectF(bx, by, tw, 28), 14, 14)
-            painter.setPen(QColor("#f8fafc"))
-            painter.drawText(QRectF(bx, by, tw, 28), Qt.AlignmentFlag.AlignCenter, badge_text)
+            painter.drawRoundedRect(QRectF(bx, by, tw, 30), 15, 15)
+            painter.setPen(QColor(RivoTokens.TEXT_PRIMARY))
+            painter.drawText(QRectF(bx, by, tw, 30), Qt.AlignmentFlag.AlignCenter, badge_text)
 
         # 2. Animated SkyDive CUA target ring / highlight box + floating caption
         if self._marker is not None:

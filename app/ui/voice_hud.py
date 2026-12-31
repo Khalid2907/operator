@@ -12,16 +12,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-STATE_COLORS: dict[str, str] = {
-    "idle": "#3b82f6",
-    "listening": "#10b981",
-    "thinking": "#8b5cf6",
-    "acting": "#a855f7",
-    "human_control": "#10b981",
-    "speaking": "#06b6d4",
-    "approval": "#f59e0b",
-    "error": "#ef4444",
-}
+from app.ui.theme import APP_ICON_SVG, VOICE_STATE_COLORS, RivoTokens, render_svg_pixmap
+
+STATE_COLORS: dict[str, str] = dict(VOICE_STATE_COLORS)
 
 
 class VoiceVisualizerWidget(QWidget):
@@ -119,6 +112,8 @@ class FloatingVoiceHUD(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setObjectName("voiceHudRoot")
+        self.setStyleSheet("QWidget#voiceHudRoot { background: transparent; }")
         self._drag_offset: QPoint | None = None
         self._muted = False
         self._listening = False
@@ -133,69 +128,76 @@ class FloatingVoiceHUD(QWidget):
         self.pill = QFrame()
         self.pill.setObjectName("voicePill")
         self.pill.setStyleSheet(
-            """
-            QFrame#voicePill {
-                background-color: rgba(17, 20, 28, 242);
-                border: 1px solid #2f384d;
-                border-radius: 26px;
-            }
-            QLabel {
+            f"""
+            QFrame#voicePill {{
+                background-color: rgba(13, 17, 24, 244);
+                border: 1px solid {RivoTokens.BORDER_STRONG};
+                border-radius: 28px;
+            }}
+            QLabel {{
                 background: transparent;
-                color: #e6eaf2;
-                font-family: "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-            }
-            QPushButton {
-                background-color: #252d3f;
-                color: #f8fafc;
-                border: 1px solid #364159;
+                color: {RivoTokens.TEXT_PRIMARY};
+                font-family: {RivoTokens.FONT_UI};
+            }}
+            QFrame#voicePill QPushButton {{
+                background-color: {RivoTokens.BG_ELEVATED};
+                color: {RivoTokens.TEXT_PRIMARY};
+                border: 1px solid {RivoTokens.BORDER_DEFAULT};
                 border-radius: 14px;
-                padding: 5px 12px;
+                padding: 5px 13px;
                 font-size: 12px;
                 font-weight: 600;
-            }
-            QPushButton:hover { background-color: #33405a; }
-            QPushButton#talkBtn {
-                background-color: #10b981;
+            }}
+            QFrame#voicePill QPushButton:hover {{ background-color: {RivoTokens.BG_HOVER}; border-color: {RivoTokens.BORDER_STRONG}; }}
+            QFrame#voicePill QPushButton#talkBtn {{
+                background-color: {RivoTokens.SIGNAL_MINT};
                 border: none;
-                color: #062118;
-            }
-            QPushButton#talkBtn:hover { background-color: #059669; color: #ffffff; }
-            QPushButton#approveBtn {
-                background-color: #16a34a;
-                border: none;
-            }
-            QPushButton#denyBtn {
-                background-color: #dc2626;
-                border: none;
-            }
-            QPushButton#takeoverBtn {
-                background-color: #d97706;
+                color: #041A13;
+            }}
+            QFrame#voicePill QPushButton#talkBtn:hover {{ background-color: {RivoTokens.SIGNAL_MINT_BRIGHT}; }}
+            QFrame#voicePill QPushButton#approveBtn {{
+                background-color: {RivoTokens.SIGNAL_MINT_DARK};
                 border: none;
                 color: #ffffff;
-            }
-            QPushButton#takeoverBtn:hover { background-color: #b45309; }
-            QPushButton#resumeBtn {
-                background-color: #7c3aed;
+            }}
+            QFrame#voicePill QPushButton#denyBtn {{
+                background-color: {RivoTokens.SIGNAL_ROSE};
                 border: none;
                 color: #ffffff;
-            }
-            QPushButton#resumeBtn:hover { background-color: #6d28d9; }
+            }}
+            QFrame#voicePill QPushButton#takeoverBtn {{
+                background-color: {RivoTokens.SIGNAL_AMBER};
+                border: none;
+                color: #1A1202;
+            }}
+            QFrame#voicePill QPushButton#takeoverBtn:hover {{ background-color: #FBBF24; }}
+            QFrame#voicePill QPushButton#resumeBtn {{
+                background-color: {RivoTokens.DEEP_FOCUS};
+                border: none;
+                color: #ffffff;
+            }}
+            QFrame#voicePill QPushButton#resumeBtn:hover {{ background-color: #4F46E5; }}
             """
         )
 
         row = QHBoxLayout(self.pill)
-        row.setContentsMargins(14, 8, 12, 8)
+        row.setContentsMargins(12, 8, 12, 8)
         row.setSpacing(10)
+
+        self.logo_badge = QLabel()
+        self.logo_badge.setFixedSize(30, 30)
+        self.logo_badge.setPixmap(render_svg_pixmap(APP_ICON_SVG, 30))
+        row.addWidget(self.logo_badge)
 
         self.visualizer = VoiceVisualizerWidget()
         row.addWidget(self.visualizer)
 
         text_col = QVBoxLayout()
         text_col.setSpacing(1)
-        self.state_label = QLabel("Rivo • Ready")
-        self.state_label.setStyleSheet("font-size: 11px; font-weight: 700; color: #93c5fd;")
-        self.transcript_label = QLabel("Click Talk or press Ctrl+Space to speak…")
-        self.transcript_label.setStyleSheet("font-size: 13px; color: #f8fafc;")
+        self.state_label = QLabel("RIVO • READY")
+        self.state_label.setStyleSheet(f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; color: {RivoTokens.FLOW_CYAN};")
+        self.transcript_label = QLabel('Say "Hey Rivo" or press Ctrl+Space…')
+        self.transcript_label.setStyleSheet(f"font-size: 13px; color: {RivoTokens.TEXT_PRIMARY};")
         self.transcript_label.setMinimumWidth(260)
         self.transcript_label.setMaximumWidth(380)
         text_col.addWidget(self.state_label)

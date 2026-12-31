@@ -1,6 +1,10 @@
 <div align="center">
 
-# Rivo
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/rivo-wordmark-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/rivo-wordmark-light.svg">
+  <img alt="Rivo — Local macOS Computer-Use AI Agent" src="assets/brand/rivo-wordmark-dark.svg" width="420">
+</picture>
 
 **A 100% local, voice-controlled macOS computer-use AI agent.**  
 Always-on **"Hey Rivo"** background wake · SkyDive-style screen handoff · Native Swift Accessibility & Vision OCR · Local Qwen 3.5 via Ollama.
@@ -229,9 +233,10 @@ rivo/
 │   ├── skills/        # Progressive-disclosure SKILL.md loader + read_skill tool
 │   ├── storage/       # SQLite TaskStore with token & latency telemetry
 │   ├── tools/         # ToolRegistry (bounded timeouts), ToolRouter & 58 tool registrations
-│   ├── ui/            # PySide6 Control Center, FloatingVoiceHUD, ScreenOverlayHUD, Mach-O launcher
+│   ├── ui/            # PySide6 Obsidian Control Center, RivoTokens theme, FloatingVoiceHUD, ScreenOverlayHUD
 │   ├── voice/         # Native Swift rivo-speech (STT + wake), WakeWordDaemon, TTS, Fast-Path
 │   └── main.py        # Unified CLI, --ui, --hud & --background entry point
+├── assets/brand/      # Master vector SVGs (mark, app tile, light/dark wordmarks) & compiled Rivo.icns
 ├── skills/            # Bundled progressive SKILL.md playbooks
 ├── scripts/           # App builder, persistent local code signing, Git privacy hooks, personal voice trainer
 ├── tests/             # 84 offline unit tests + 7-case evaluation scorecard
@@ -242,6 +247,7 @@ rivo/
 
 ## Engineering & Research Documentation
 
+- **[Brand Identity & Visual System](docs/BRAND_IDENTITY.md)** — geometric monogram mark, 4-tier obsidian design tokens, semantic states & icon specs
 - **[Engineering Log](docs/ENGINEERING_LOG.md)** — chronological architecture decisions, empirical bug fixes, and release history
 - **[Reference Projects Analysis](docs/research/REFERENCES_ANALYSIS.md)** — source-code comparative analysis (Freefall, OpenClaw, OpenUltron) and integration matrix
 - **[SkyDive Handoff Architecture](docs/computer_use/SKYDIVE_HANDOFF_ARCHITECTURE.md)** — local voice & screen handoff design

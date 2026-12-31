@@ -10,8 +10,8 @@ def _format_inline(escaped_text: str) -> str:
     def _stash_code(match: re.Match[str]) -> str:
         idx = len(code_spans)
         code_spans.append(
-            "<code style='background:#1e2433; color:#93c5fd; "
-            f"padding:1px 5px; border-radius:4px; font-family:Menlo,Monaco,monospace;'>{match.group(1)}</code>"
+            "<code style='background:#191F2C; color:#67E8F9; border:1px solid #283144; "
+            f"padding:1px 5px; border-radius:4px; font-family:\"SF Mono\",Menlo,Monaco,monospace; font-size:12px;'>{match.group(1)}</code>"
         )
         return f"\x00CODE{idx}\x00"
 
@@ -67,9 +67,9 @@ def markdown_to_html(markdown_text: str) -> str:
                 i += 1
             code_body = "\n".join(code_lines)
             out.append(
-                "<pre style='background:#0b0d12; border:1px solid #262c3a; "
-                "border-radius:6px; padding:10px; margin:8px 0; "
-                "font-family:Menlo,Monaco,monospace; font-size:12px; color:#cbd5e1;'>"
+                "<pre style='background:#0A0C10; border:1px solid #1E2534; "
+                "border-radius:8px; padding:10px 12px; margin:8px 0; "
+                "font-family:\"SF Mono\",Menlo,Monaco,monospace; font-size:12px; color:#D5DFEE;'>"
                 f"{code_body}</pre>"
             )
             continue
@@ -86,24 +86,24 @@ def markdown_to_html(markdown_text: str) -> str:
             table_parts = [
                 "<table cellspacing='0' cellpadding='6' "
                 "style='border-collapse:collapse; width:100%; margin:8px 0; "
-                "border:1px solid #2a3142; font-size:12px;'>",
-                "<thead><tr style='background:#1e2433; color:#f8fafc;'>",
+                "border:1px solid #283144; font-size:12px;'>",
+                "<thead><tr style='background:#191F2C; color:#F3F6FA;'>",
             ]
             for h in headers:
                 cell = _format_inline(html.escape(h))
                 table_parts.append(
-                    f"<th align='left' style='border:1px solid #2a3142; padding:6px 10px;'>{cell}</th>"
+                    f"<th align='left' style='border:1px solid #283144; padding:7px 10px;'>{cell}</th>"
                 )
             table_parts.append("</tr></thead><tbody>")
 
             for r_idx, row in enumerate(rows):
-                bg = "#121620" if r_idx % 2 == 0 else "#171c28"
+                bg = "#10141C" if r_idx % 2 == 0 else "#151A25"
                 table_parts.append(f"<tr style='background:{bg};'>")
                 for c_idx in range(len(headers)):
                     raw_val = row[c_idx] if c_idx < len(row) else ""
                     cell = _format_inline(html.escape(raw_val))
                     table_parts.append(
-                        f"<td style='border:1px solid #242a38; padding:6px 10px; color:#dbe2ef;'>{cell}</td>"
+                        f"<td style='border:1px solid #1E2534; padding:6px 10px; color:#D5DFEE;'>{cell}</td>"
                     )
                 table_parts.append("</tr>")
 
