@@ -8,7 +8,7 @@ A locally running **voice-controlled AI desktop agent** built with Python, Ollam
 - **Sentence-Queued Local TTS (`app/voice/tts.py`):** Markdown-aware speech cleaner (condenses tables and code blocks naturally) + queued macOS `say` engine with instant interruption.
 - **Spoken Approval Commands (`app/voice/commands.py`):** Approve or deny sensitive actions via voice (`"approve"` / `"deny"` / `"موافق"` / `"لا"`) or click directly on the floating HUD.
 - **Formatted Markdown UI (`app/ui/markdown_render.py`):** Renders real HTML tables, lists, code blocks, and structured Execution Monitor cards.
-- **Structured Personal Memory & Contextual Retrieval (`app/memory/`):** Local-only, categorized memory store (SQLite WAL + JSON mirror under gitignored `data/personal_memory/`) with English/Arabic hybrid semantic + lexical + domain-routed retrieval, 1-hop relation expansion, non-destructive edit history, credential/opt-out blocking, and a **Personal Memory** UI inspector tab.
+- **Structured Personal Memory & Isolated Private Vault (`app/memory/`, `app/security/vault.py`):** Personal memory, SQLite DB, and future training/voice datasets live strictly **outside the Git repository** in `~/.rivo-private/` (`chmod 700` dirs / `chmod 600` files), protected by hardened `.gitignore` rules and automated Git `pre-commit` & `pre-push` privacy hooks (`scripts/privacy_guard.py` + `./scripts/install_git_hooks.sh`) that block private paths, credentials, audio/DB files, and local-only blocklist terms from ever entering public GitHub.
 - **4B Model & Agent Intelligence Engine (`app/tools/router.py`, `app/llm/profiles.py`, `app/agent/context.py`):** Dynamic intent-based tool routing (prunes `56` tools down to `~4–12` relevant tools per turn with on-demand `discover_tools` expansion — cutting `qwen3.5:4b` prompt tokens by **`79.9%`** and cutting single-turn latency **`4.31×`** on Apple M5), Qwen 3.5 XML-safe deterministic inference profiles (`repeat_penalty=1.0`), multi-turn sliding-window conversation history, tool output compaction, alias auto-repair, hybrid 3-tier UI grounding (`ground_ui_target`), dynamic failure replanning, and SQLite token/speed telemetry.
 - **SkyDive-Style Voice & Computer Handoff (`app/computer/handoff.py`, `app/ui/screen_overlay.py`, `app/ui/voice_hud.py`):** Seamless Human ↔ Agent screen control with click-through full-screen glowing control border, animated target rings & `annotate_screen` visual callouts, one-call `click_on_screen` (AX → Retina OCR → click), automatic physical mouse takeover detection, `Take Over` / `Hand Back` pill buttons, live mid-action voice redirection (`Ctrl+Space` while Rivo is acting), bilingual spoken handoff commands (`pause`/`continue`/`استنى`/`كمل`), and live frontmost-window context injection.
 
@@ -26,6 +26,9 @@ python -m app.main --hud
 # Or run the interactive CLI (supports 'voice', 'history', 'index')
 python -m app.main
 
+# Install local Git pre-commit & pre-push privacy guard hooks
+./scripts/install_git_hooks.sh
+
 # Install /Applications/Rivo.app (with native macOS speech helper & permissions)
 ./scripts/install_macos_app.sh
 open /Applications/Rivo.app
@@ -37,7 +40,7 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (56 tests)
+# Offline unit test suite (59 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard

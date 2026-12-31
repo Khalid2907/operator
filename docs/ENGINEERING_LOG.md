@@ -98,3 +98,11 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - **Handoff & Live Steering (`app/computer/handoff.py`, `app/voice/commands.py`, `app/agent/orchestrator.py`):** Added thread-safe `HandoffController` (`agent_acting` / `paused_human` / `waiting_approval` / `cancelled`), physical mouse takeover detection (`QCursor.pos()` delta with agent-move grace window), bilingual spoken handoff commands (`take over`/`pause`/`continue`/`cancel`/`استنى`/`كمل`/`الغي`), live `[LIVE VOICE REDIRECT]` mid-action steering with dynamic tool re-routing, and automatic frontmost-window context injection at task start.
 - **Screen Overlay & Voice Clicking (`app/ui/screen_overlay.py`, `app/ui/voice_hud.py`, `app/ui/window.py`, `app/tools/computer.py`):** Built click-through transparent `ScreenOverlayHUD` (glowing control border, animated target ring/box, floating captions), `click_on_screen` (3-tier ground → highlight → AX/coordinate click), `annotate_screen` (visual guidance without clicking), `Take Over`/`Hand Back`/`Redirect` HUD buttons, and non-blocking macOS sound cues.
 
+---
+
+## 2026-12-31 — Isolated Personal Data & Training Vault (`~/.rivo-private/`) + Git Privacy Hooks
+
+- **Isolated Out-of-Repo Storage (`app/security/vault.py`):** Moved personal SQLite DB (`rivo.db`), `personal_memory/`, `autonomy_policy.json`, and dedicated `training_data/{conversations,writing_samples,voice_recordings,eval_sets}` completely outside the public Git repo into `~/.rivo-private/` with enforced owner-only permissions (`chmod 700` dirs / `chmod 600` files).
+- **Automated Pre-Commit & Pre-Push Privacy Gate (`scripts/privacy_guard.py`, `scripts/install_git_hooks.sh`):** Installed local Git hooks blocking forbidden directories/extensions (`data/`, `training_data/`, `*.db`, `*.wav`, `.env`, `*.pem`), credential patterns, and user-local blocklist terms stored exclusively inside `~/.rivo-private/privacy_blocklist.txt` (never committed to Git).
+- **Hardened Exclusions:** Updated `.gitignore` and `FilesystemIndex` (`EXCLUDED_DIR_NAMES`) so private vault and training folders are never staged or scanned by workspace indexing.
+
