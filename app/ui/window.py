@@ -878,6 +878,9 @@ class RivoMainWindow(QMainWindow):
     def _on_clear_clicked(self) -> None:
         self.chat_view.clear()
         self.monitor_view.clear()
+        agent = self._rt.get("agent")
+        if agent is not None:
+            agent.reset_conversation()
 
     def _on_agent_event(self, event: dict[str, Any]) -> None:
         etype = event.get("type")
@@ -925,6 +928,19 @@ class RivoMainWindow(QMainWindow):
                 f"<span style='color:#94a3b8;'>{dur}ms • {decision}</span>"
                 "</div>"
                 f"<pre style='margin:0; font-family:Menlo,Monaco,monospace; font-size:11px; color:#cbd5e1;'>{body}</pre>"
+                "</div>"
+            )
+        elif etype == "metrics":
+            ptok = event.get("prompt_tokens", 0)
+            etok = event.get("eval_tokens", 0)
+            tps = event.get("tokens_per_sec", 0.0)
+            routed = event.get("tools_routed", 0)
+            total = event.get("tools_total", 0)
+            dur = event.get("duration_ms", 0)
+            self.monitor_view.append(
+                "<div style='color:#64748b; font-size:11px; margin:4px 0 8px 0;'>"
+                f"⚡ Routed <b>{routed}/{total}</b> tools • {ptok:,} prompt tok • {etok:,} eval tok • "
+                f"{tps} tok/s • {dur:,}ms"
                 "</div>"
             )
 

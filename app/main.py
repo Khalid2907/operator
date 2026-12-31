@@ -5,6 +5,9 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from pydantic import BaseModel, Field
+
+from app.agent.context import ConversationBuffer
 from app.agent.memory import MemoryManager, register_memory_tools
 from app.agent.orchestrator import EventCallback, Orchestrator
 from app.agent.planner import Planner
@@ -23,7 +26,17 @@ from app.tools.browser import register_browser_tools
 from app.tools.computer import register_computer_tools
 from app.tools.desktop import register_desktop_tools
 from app.tools.filesystem import register_filesystem_tools
-from app.tools.registry import ToolRegistry
+from app.tools.registry import ToolRegistry, ToolSpec
+from app.tools.router import ToolRouter
+
+
+class _DiscoverToolsArgs(BaseModel):
+    query: str = Field(
+        ...,
+        min_length=1,
+        max_length=120,
+        description="Short keyword or domain name (e.g. 'wifi', 'screenshot', 'browser', 'file delete') to load matching tools.",
+    )
 
 
 def build_runtime(
@@ -88,6 +101,23 @@ def build_runtime(
     register_memory_tools(registry, memory)
     register_rag_tools(registry, kb, resolved_workspace)
 
+    tool_router = ToolRouter(registry, max_tools=int(os.getenv("RIVO_MAX_ROUTED_TOOLS", "12")))
+    conversation = ConversationBuffer(max_turns=6)
+
+    def _discover_tools(query: str) -> list[dict[str, str]]:
+        return tool_router.search_tools(query, limit=8)
+
+    registry.register(
+        ToolSpec(
+            name="discover_tools",
+            description="Search and dynamically attach additional Rivo tools for another domain (e.g. wifi, screenshot, browser, files).",
+            args_model=_DiscoverToolsArgs,
+            handler=_discover_tools,
+            risk_level="safe",
+            permission_category="screen_observation",
+        )
+    )
+
     agent = Orchestrator(
         client=client,
         registry=registry,
@@ -97,6 +127,8 @@ def build_runtime(
         store=store,
         memory=memory,
         session_state=session_state,
+        tool_router=tool_router,
+        conversation=conversation,
         on_event=on_event,
     )
 
@@ -117,6 +149,8 @@ def build_runtime(
         "browser": browser_ctrl,
         "fs_index": fs_index,
         "session_state": session_state,
+        "tool_router": tool_router,
+        "conversation": conversation,
         "registry": registry,
         "agent": agent,
     }
@@ -165,6 +199,10 @@ def run_cli() -> None:
             if goal.lower() in {"exit", "quit"}:
                 print("Rivo: Bye.")
                 break
+            if goal.lower() == "clear":
+                agent.reset_conversation()
+                print("Conversation history cleared.\n")
+                continue
             if goal.lower() == "history":
                 print_history(store)
                 continue

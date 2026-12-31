@@ -10,7 +10,7 @@ def _utc_now_iso() -> str:
 
 
 class TaskStore:
-    """SQLite persistence for task runs and security audit events."""
+    """SQLite persistence for task runs, token telemetry, and security audit events."""
 
     def __init__(self, db_path: Path | str = "data/rivo.db") -> None:
         self.db_path = Path(db_path)
@@ -33,10 +33,25 @@ class TaskStore:
                 final_answer TEXT,
                 total_steps INTEGER NOT NULL DEFAULT 0,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                eval_tokens INTEGER NOT NULL DEFAULT 0,
+                tools_routed INTEGER NOT NULL DEFAULT 0,
+                tools_total INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
             """
         )
+        # Backwards-compatible additive migration for existing SQLite databases
+        existing_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        for col in ("prompt_tokens", "eval_tokens", "tools_routed", "tools_total"):
+            if col not in existing_cols:
+                self._conn.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+                )
+
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS tool_events (
@@ -119,21 +134,37 @@ class TaskStore:
         final_answer: str,
         total_steps: int,
         duration_ms: int,
+        prompt_tokens: int = 0,
+        eval_tokens: int = 0,
+        tools_routed: int = 0,
+        tools_total: int = 0,
     ) -> None:
         self._conn.execute(
             """
             UPDATE tasks
-            SET status = ?, final_answer = ?, total_steps = ?, duration_ms = ?
+            SET status = ?, final_answer = ?, total_steps = ?, duration_ms = ?,
+                prompt_tokens = ?, eval_tokens = ?, tools_routed = ?, tools_total = ?
             WHERE id = ?
             """,
-            (status, final_answer, total_steps, duration_ms, task_id),
+            (
+                status,
+                final_answer,
+                total_steps,
+                duration_ms,
+                prompt_tokens,
+                eval_tokens,
+                tools_routed,
+                tools_total,
+                task_id,
+            ),
         )
         self._conn.commit()
 
     def get_recent_tasks(self, limit: int = 10) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
-            SELECT id, goal, model, status, total_steps, duration_ms, created_at
+            SELECT id, goal, model, status, total_steps, duration_ms,
+                   prompt_tokens, eval_tokens, tools_routed, tools_total, created_at
             FROM tasks
             ORDER BY id DESC
             LIMIT ?
