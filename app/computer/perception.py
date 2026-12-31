@@ -212,7 +212,7 @@ class PerceptionEngine:
         image_path: str,
         *,
         languages: list[str] | None = None,
-        fast: bool = False,
+        fast: bool = True,
     ) -> dict[str, Any]:
         """Run native Apple Vision OCR on a workspace screenshot and return text + bounding boxes."""
         target = _resolve_safe_path(image_path, self.workspace_root)
@@ -258,13 +258,120 @@ class PerceptionEngine:
             else self.ollama
         )
         started = time.perf_counter()
-        answer = client.chat(prompt, images=[img_b64], think=False)
+        from app.llm.profiles import get_profile
+
+        v_profile = get_profile("vision")
+        answer = client.chat(
+            prompt,
+            images=[img_b64],
+            think=v_profile.think,
+            options=v_profile.to_ollama_options(),
+        )
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         return {
             "model": client.model,
             "image_path": str(target.relative_to(self.workspace_root)),
             "analysis": answer.strip(),
             "duration_ms": elapsed_ms,
+        }
+
+    def ground_target(
+        self,
+        query: str,
+        *,
+        app_name: str | None = None,
+        role: str | None = None,
+        image_path: str = "",
+        allow_vlm_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Hybrid 3-tier UI grounding: AX tree -> Apple Vision OCR (Retina-scaled) -> VLM.
+
+        Always prefers deterministic semantic AX coordinates before visual OCR or VLM.
+        Converts Retina pixel boxes to logical macOS screen points using display scale.
+        """
+        clean_q = query.strip()
+        if not clean_q:
+            raise ValueError("query cannot be empty.")
+
+        # Tier 1: Semantic macOS Accessibility tree (instant, exact)
+        ax_error = ""
+        try:
+            found = self.find_ui_elements(clean_q, app_name=app_name, role=role, limit=5)
+            matches = found.get("matches", [])
+            if matches:
+                top = matches[0]
+                frame = top.get("frame") or {}
+                cx = frame.get("x", 0) + frame.get("width", 0) / 2.0
+                cy = frame.get("y", 0) + frame.get("height", 0) / 2.0
+                return {
+                    "found": True,
+                    "method": "accessibility",
+                    "element_id": top.get("id", ""),
+                    "role": top.get("role", ""),
+                    "label": top.get("title") or top.get("description") or top.get("value") or clean_q,
+                    "center_points": {"x": round(cx, 1), "y": round(cy, 1)},
+                    "frame_points": frame,
+                    "actions": top.get("actions", []),
+                }
+        except NativeError as exc:
+            ax_error = str(exc)
+
+        # Tier 2: Fast native Apple Vision OCR with Retina-to-point coordinate scaling
+        scale = 2.0
+        try:
+            st = self.native.call("status", {"prompt": False}, timeout=5)
+            scale = float((st.get("display") or {}).get("scale") or 2.0)
+        except Exception:
+            pass
+
+        shot_path = image_path.strip()
+        if not shot_path:
+            shot = self.capture_screen()
+            shot_path = str(shot["saved_path"])
+
+        ocr = self.ocr_screenshot(shot_path, fast=True)
+        q_lower = clean_q.lower()
+        for line in ocr.get("lines", []):
+            text = str(line.get("text", ""))
+            if q_lower in text.lower():
+                box = line.get("box_px") or {}
+                cx_px = float(box.get("x", 0)) + float(box.get("width", 0)) / 2.0
+                cy_px = float(box.get("y", 0)) + float(box.get("height", 0)) / 2.0
+                return {
+                    "found": True,
+                    "method": "vision_ocr",
+                    "matched_text": text,
+                    "confidence": line.get("confidence", 0.0),
+                    "image_path": shot_path,
+                    "display_scale": scale,
+                    "box_px": box,
+                    "center_points": {
+                        "x": round(cx_px / scale, 1),
+                        "y": round(cy_px / scale, 1),
+                    },
+                    "ax_note": ax_error or "No AX match; grounded via Vision OCR.",
+                }
+
+        # Tier 3: Optional local Qwen VLM semantic description fallback
+        if allow_vlm_fallback and self.ollama is not None:
+            vlm = self.analyze_image_with_vlm(
+                shot_path,
+                f"Locate the UI element or text '{clean_q}' in this screenshot. State whether it is visible and describe its exact screen region.",
+            )
+            return {
+                "found": False,
+                "method": "vlm_hint",
+                "image_path": shot_path,
+                "vlm_analysis": vlm["analysis"],
+                "ax_note": ax_error,
+            }
+
+        return {
+            "found": False,
+            "method": "none",
+            "query": clean_q,
+            "image_path": shot_path,
+            "ax_note": ax_error or "Element not found in AX tree or Vision OCR.",
         }
 
     def compare_screenshots(self, path_a: str, path_b: str) -> dict[str, Any]:

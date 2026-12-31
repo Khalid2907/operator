@@ -43,7 +43,15 @@ class CaptureScreenArgs(BaseModel):
 
 class OcrScreenshotArgs(BaseModel):
     image_path: str = Field(..., min_length=1, description="Relative PNG path inside workspace.")
-    fast: bool = Field(default=False, description="Use fast Apple Vision recognition instead of accurate.")
+    fast: bool = Field(default=True, description="Use fast Apple Vision recognition (~200ms, default).")
+
+
+class GroundTargetArgs(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200, description="Visible button/text label to locate.")
+    app_name: str = Field(default="", description="Optional target macOS app name.")
+    role: str = Field(default="", description="Optional AX role filter (e.g. 'AXButton').")
+    image_path: str = Field(default="", description="Optional existing workspace screenshot PNG to search via OCR.")
+    allow_vlm_fallback: bool = Field(default=False, description="Allow slower local Qwen vision hint if AX and OCR miss.")
 
 
 class AnalyzeScreenArgs(BaseModel):
@@ -217,8 +225,23 @@ def register_computer_tools(
             reg_tuple = (int(region[0]), int(region[1]), int(region[2]), int(region[3]))
         return perception.capture_screen(filename=filename, window_id=window_id, region=reg_tuple)
 
-    def ocr_screenshot(image_path: str, fast: bool = False) -> dict[str, Any]:
+    def ocr_screenshot(image_path: str, fast: bool = True) -> dict[str, Any]:
         return perception.ocr_screenshot(image_path, fast=fast)
+
+    def ground_ui_target(
+        query: str,
+        app_name: str = "",
+        role: str = "",
+        image_path: str = "",
+        allow_vlm_fallback: bool = False,
+    ) -> dict[str, Any]:
+        return perception.ground_target(
+            query,
+            app_name=app_name or None,
+            role=role or None,
+            image_path=image_path,
+            allow_vlm_fallback=allow_vlm_fallback,
+        )
 
     def analyze_screen(
         image_path: str,
@@ -415,6 +438,14 @@ def register_computer_tools(
             handler=ocr_screenshot,
             risk_level="safe",
             permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="ground_ui_target",
+            description="Locate a UI button or label via 3-tier grounding (Accessibility -> Retina-scaled Vision OCR -> optional VLM).",
+            args_model=GroundTargetArgs,
+            handler=ground_ui_target,
+            risk_level="safe",
+            permission_category="accessibility",
         ),
         ToolSpec(
             name="analyze_screen",

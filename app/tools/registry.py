@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -8,6 +8,18 @@ from pydantic import BaseModel, ValidationError
 from app.security.permissions import PermissionCategory, PermissionChecker, RiskLevel
 
 VerifierFn = Callable[[dict[str, Any], Any], dict[str, Any]]
+
+# Safe unambiguous single-field parameter aliases commonly emitted by small local LLMs
+_ARG_ALIASES: dict[str, tuple[str, ...]] = {
+    "app_name": ("app", "application", "name"),
+    "path": ("file", "filepath", "file_path", "dir", "directory", "folder"),
+    "source": ("src", "from", "old_path"),
+    "destination": ("dst", "dest", "to", "new_path"),
+    "url": ("link", "href", "uri"),
+    "query": ("q", "search", "keyword", "term"),
+    "image_path": ("image", "screenshot", "path"),
+    "host": ("hostname", "ip", "address", "target"),
+}
 
 
 @dataclass(frozen=True)
@@ -22,20 +34,55 @@ class ToolSpec:
 
 
 def _compact_schema(obj: Any) -> Any:
-    """Recursively strip verbose Pydantic 'title' keys to cut prompt token latency."""
+    """Strip verbose Pydantic 'title' and empty-string defaults to cut prompt tokens."""
     if isinstance(obj, dict):
-        return {
-            k: _compact_schema(v)
-            for k, v in obj.items()
-            if k != "title"
-        }
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            if k == "title":
+                continue
+            if k == "default" and v == "":
+                continue
+            out[k] = _compact_schema(v)
+        return out
     if isinstance(obj, list):
         return [_compact_schema(item) for item in obj]
     return obj
 
 
+def _normalize_aliases(raw_args: dict[str, Any], args_model: type[BaseModel]) -> dict[str, Any]:
+    """Repair unambiguous parameter name aliases without guessing values."""
+    fields = set(args_model.model_fields.keys())
+    if not raw_args or not fields:
+        return dict(raw_args)
+    repaired = dict(raw_args)
+    for canonical, aliases in _ARG_ALIASES.items():
+        if canonical in fields and canonical not in repaired:
+            for alias in aliases:
+                if alias in repaired and alias not in fields:
+                    repaired[canonical] = repaired.pop(alias)
+                    break
+    return repaired
+
+
+def _format_validation_error(tool_name: str, exc: ValidationError, args_model: type[BaseModel]) -> str:
+    """Produce a concise, model-friendly parameter error instead of a verbose Pydantic traceback."""
+    issues = []
+    for err in exc.errors()[:4]:
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "arguments"
+        msg = err.get("msg", "invalid value")
+        issues.append(f"{loc}: {msg}")
+    expected = ", ".join(
+        f"{fname}{'*' if finfo.is_required() else ''}"
+        for fname, finfo in args_model.model_fields.items()
+    )
+    return (
+        f"Invalid arguments for '{tool_name}': {'; '.join(issues)}. "
+        f"Expected parameters (*=required): [{expected or 'none'}]."
+    )
+
+
 class ToolRegistry:
-    """Stores approved tools, exports Ollama schemas, and runs validated + verified calls."""
+    """Stores approved tools, exports compact Ollama schemas, and runs validated + verified calls."""
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
@@ -51,8 +98,12 @@ class ToolRegistry:
     def get_spec(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
 
-    def to_ollama_tools(self) -> list[dict[str, Any]]:
-        """Convert registered tools to compact Ollama /api/chat tool schemas."""
+    def to_ollama_tools(self, names: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        """Convert all or a routed subset of tools to compact Ollama /api/chat tool schemas."""
+        if names is None:
+            specs = list(self._tools.values())
+        else:
+            specs = [self._tools[n] for n in names if n in self._tools]
         return [
             {
                 "type": "function",
@@ -62,7 +113,7 @@ class ToolRegistry:
                     "parameters": _compact_schema(spec.args_model.model_json_schema()),
                 },
             }
-            for spec in self._tools.values()
+            for spec in specs
         ]
 
     def execute(
@@ -81,18 +132,19 @@ class ToolRegistry:
         if spec is None:
             return {
                 "ok": False,
-                "error": f"Unknown tool: '{name}'.",
+                "error": f"Unknown tool: '{name}'. Use discover_tools to find valid tool names.",
                 "risk_level": None,
                 "decision": None,
                 "duration_ms": _elapsed_ms(),
             }
 
+        repaired_args = _normalize_aliases(raw_args or {}, spec.args_model)
         try:
-            validated = spec.args_model.model_validate(raw_args or {})
+            validated = spec.args_model.model_validate(repaired_args)
         except ValidationError as exc:
             return {
                 "ok": False,
-                "error": f"Invalid arguments for '{name}': {exc}",
+                "error": _format_validation_error(name, exc, spec.args_model),
                 "risk_level": spec.risk_level,
                 "decision": None,
                 "duration_ms": _elapsed_ms(),
