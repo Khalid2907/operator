@@ -1,0 +1,163 @@
+{
+  "models": [
+    {
+      "model": "qwen3.5:2b",
+      "ram_loaded": "3.2 GB",
+      "tests": {
+        "instruction_following": {
+          "passed": true,
+          "ms": 113,
+          "tps": 16.1,
+          "output": "READY"
+        },
+        "structured_planning": {
+          "passed": true,
+          "steps": 1,
+          "ms": 4155,
+          "tps": 45.0
+        },
+        "tool_calling": {
+          "passed": true,
+          "tool": "plan_directory_organization",
+          "args": {
+            "path": "Downloads"
+          },
+          "ms": 770,
+          "tps": 43.4
+        },
+        "coding": {
+          "passed": true,
+          "ms": 1133,
+          "tps": 44.5
+        }
+      },
+      "score": "4/4"
+    },
+    {
+      "model": "qwen3.5:4b",
+      "ram_loaded": "4.0 GB",
+      "tests": {
+        "instruction_following": {
+          "passed": true,
+          "ms": 157,
+          "tps": 11.4,
+          "output": "READY"
+        },
+        "structured_planning": {
+          "passed": true,
+          "steps": 5,
+          "ms": 18845,
+          "tps": 33.2
+        },
+        "tool_calling": {
+          "passed": true,
+          "tool": "plan_directory_organization",
+          "args": {
+            "path": "~/Downloads"
+          },
+          "ms": 1333,
+          "tps": 30.6
+        },
+        "coding": {
+          "passed": true,
+          "ms": 1577,
+          "tps": 32.5
+        }
+      },
+      "score": "4/4"
+    },
+    {
+      "model": "rivo-personal:latest",
+      "ram_loaded": "4.0 GB",
+      "tests": {
+        "instruction_following": {
+          "passed": true,
+          "ms": 339,
+          "tps": 12.9,
+          "output": "READY"
+        },
+        "structured_planning": {
+          "passed": true,
+          "steps": 5,
+          "ms": 19960,
+          "tps": 32.9
+        },
+        "tool_calling": {
+          "passed": true,
+          "tool": "plan_directory_organization",
+          "args": {
+            "path": "~/Downloads"
+          },
+          "ms": 1430,
+          "tps": 29.0
+        },
+        "coding": {
+          "passed": true,
+          "ms": 1504,
+          "tps": 33.2
+        }
+      },
+      "score": "4/4"
+    },
+    {
+      "model": "qwen3.5:9b",
+      "ram_loaded": "7.6 GB",
+      "tests": {
+        "instruction_following": {
+          "passed": true,
+          "ms": 249,
+          "tps": 6.1,
+          "output": "READY"
+        },
+        "structured_planning": {
+          "passed": true,
+          "steps": 3,
+          "ms": 19279,
+          "tps": 24.2
+        },
+        "tool_calling": {
+          "passed": true,
+          "tool": "plan_directory_organization",
+          "args": {
+            "path": "~/Downloads"
+          },
+          "ms": 1922,
+          "tps": 28.5
+        },
+        "coding": {
+          "passed": true,
+          "ms": 2146,
+          "tps": 24.1
+        }
+      },
+      "score": "4/4"
+    },
+    {
+      "model": "deepseek-coder-v2:latest",
+      "ram_loaded": "unknown",
+      "tests": {
+        "instruction_following": {
+          "passed": true,
+          "ms": 18666,
+          "tps": 92.1,
+          "output": "READY"
+        },
+        "structured_planning": {
+          "passed": true,
+          "steps": 3,
+          "ms": 10184,
+          "tps": 59.9
+        },
+        "tool_calling": {
+          "passed": false,
+          "error": "400 Client Error: Bad Request for url: http://localhost:11434/api/chat"
+        },
+        "coding": {
+          "passed": false,
+          "error": "unterminated string literal (detected at line 1) (<string>, line 1)"
+        }
+      },
+      "score": "2/4"
+    }
+  ]
+}
