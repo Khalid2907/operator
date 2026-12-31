@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Obsidian Studio Tile Surface -->
+    <linearGradient id="tileBg" x1="72" y1="48" x2="440" y2="468" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171E2A"/>
+      <stop offset="52%" stop-color="#0D1118"/>
+      <stop offset="100%" stop-color="#07090E"/>
+    </linearGradient>
+
+    <!-- Hairline Metallic Rim -->
+    <linearGradient id="tileRim" x1="64" y1="40" x2="448" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#384760" stop-opacity="0.92"/>
+      <stop offset="48%" stop-color="#1F2838" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <!-- Restrained Ambient Signal Aura -->
+    <radialGradient id="signalAura" cx="328" cy="322" r="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.22"/>
+      <stop offset="58%" stop-color="#06B6D4" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#07090E" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Ice Silver Monogram Stem & Bowl -->
+    <linearGradient id="silverStroke" x1="142" y1="126" x2="310" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#E6EDF7"/>
+      <stop offset="100%" stop-color="#B9C7DC"/>
+    </linearGradient>
+
+    <!-- Kinetic Mint -> Cyan Signal Leg -->
+    <linearGradient id="signalGrad" x1="252" y1="286" x2="364" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="52%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+
+    <!-- Cyan Resonance Node -->
+    <linearGradient id="nodeGrad" x1="364" y1="112" x2="396" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+
+    <!-- Precision Negative-Space Cutout separating the silver bowl from the kinetic leg -->
+    <mask id="legCutout">
+      <rect width="512" height="512" fill="white"/>
+      <path d="M258 294 L356 380" stroke="black" stroke-width="76" stroke-linecap="round"/>
+    </mask>
+  </defs>
+
+  <!-- macOS Squircle Base Tile -->
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="url(#tileBg)"/>
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="url(#signalAura)"/>
+  <rect x="37.5" y="37.5" width="437" height="437" rx="102.5" stroke="url(#tileRim)" stroke-width="3"/>
+
+  <!-- Subtle Studio Horizon Specular Line -->
+  <path d="M140 39 H372" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Rivo Monogram Pillar + Precision Bowl (open sculptural counter) -->
+  <path
+    d="M150 380 V162 C150 145.4 163.4 132 180 132 H256 C306 132 340 164 340 210 C340 256 306 288 256 288 H248"
+    stroke="url(#silverStroke)"
+    stroke-width="46"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    mask="url(#legCutout)"
+  />
+
+  <!-- Kinetic Forward Signal Leg -->
+  <path
+    d="M258 294 L356 380"
+    stroke="url(#signalGrad)"
+    stroke-width="46"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Live Voice & Cursor Focal Node (generous optical breathing room) -->
+  <circle cx="380" cy="128" r="17" fill="url(#nodeGrad)"/>
+</svg>

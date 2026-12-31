@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="silverStroke" x1="48" y1="32" x2="180" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#E6EDF7"/>
+      <stop offset="100%" stop-color="#B9C7DC"/>
+    </linearGradient>
+    <linearGradient id="signalGrad" x1="120" y1="150" x2="206" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="52%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="nodeGrad" x1="196" y1="28" x2="224" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <mask id="legCutout">
+      <rect width="256" height="256" fill="white"/>
+      <path d="M130 156 L198 218" stroke="black" stroke-width="52" stroke-linecap="round"/>
+    </mask>
+  </defs>
+
+  <path
+    d="M54 218 V64 C54 51.8 63.8 42 76 42 H128 C163 42 188 64.5 188 97 C188 129.5 163 152 128 152 H122"
+    stroke="url(#silverStroke)"
+    stroke-width="32"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    mask="url(#legCutout)"
+  />
+  <path
+    d="M130 156 L198 218"
+    stroke="url(#signalGrad)"
+    stroke-width="32"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="212" cy="40" r="12" fill="url(#nodeGrad)"/>
+</svg>

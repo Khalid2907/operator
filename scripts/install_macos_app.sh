@@ -7,10 +7,21 @@ INSTALL_DIR="${1:-/Applications}"
 APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
+RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 ENTITLEMENTS="${PROJECT_DIR}/scripts/Rivo.entitlements"
 
 echo "Installing ${APP_NAME} v2.1 to ${APP_BUNDLE}..."
-mkdir -p "${MACOS_DIR}"
+mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
+
+# 0. Build & embed native macOS .icns application icon (Dock, Finder, Spotlight, System Settings)
+ICNS_SRC="${PROJECT_DIR}/assets/brand/Rivo.icns"
+if [[ ! -f "${ICNS_SRC}" && -x "${PROJECT_DIR}/.venv/bin/python" && -f "${PROJECT_DIR}/scripts/build_app_icon.py" ]]; then
+    echo "Generating macOS Rivo.icns from vector brand mark..."
+    "${PROJECT_DIR}/.venv/bin/python" "${PROJECT_DIR}/scripts/build_app_icon.py" || true
+fi
+if [[ -f "${ICNS_SRC}" ]]; then
+    cp "${ICNS_SRC}" "${RESOURCES_DIR}/Rivo.icns"
+fi
 
 # 1. Compile native macOS Speech helper into app bundle
 SPEECH_SRC="${PROJECT_DIR}/app/voice/macos_speech.swift"
@@ -58,6 +69,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>2.1.0</string>
     <key>CFBundleExecutable</key>
+    <string>Rivo</string>
+    <key>CFBundleIconFile</key>
     <string>Rivo</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
