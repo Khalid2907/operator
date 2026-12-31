@@ -1329,9 +1329,16 @@ class RivoMainWindow(QMainWindow):
         memories = self._rt["memory"].list_all(limit=20)
         perms: PermissionChecker = self._rt["permissions"]
         trusted = perms.trusted_tools()
+        vault = self._rt.get("vault")
+        vault_line = (
+            f"Private Vault: {vault.root} ({vault.status()['permissions']} • outside Git repo)"
+            if vault is not None
+            else ""
+        )
         lines = [
             f"Workspace: {self._rt['workspace'].resolve()}",
             f"Audit DB:  {self._rt['db_path'].resolve()}",
+            *( [vault_line] if vault_line else [] ),
             f"Approvals: mode={perms.mode} | Session-trusted: {', '.join(trusted) if trusted else 'none'}",
             f"Voice STT: macOS Speech ({self.recognizer.locale}) | Hands-Free: {self._auto_send_voice}",
             f"Voice TTS: {self.speaker.voice} @ {self.speaker.rate_wpm} wpm (Enabled: {self.speaker.enabled})",

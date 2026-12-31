@@ -22,6 +22,7 @@ from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.retrieval import KnowledgeBase, register_rag_tools
 from app.security.permissions import PermissionChecker
+from app.security.vault import PrivateVault
 from app.storage.database import TaskStore
 from app.tools.browser import register_browser_tools
 from app.tools.computer import register_computer_tools
@@ -60,10 +61,14 @@ def build_runtime(
     resolved_workspace = workspace or Path(
         os.getenv("RIVO_WORKSPACE") or os.getenv("OPERATOR_WORKSPACE", "workspace")
     )
-    resolved_db = db_path or Path(
-        os.getenv("RIVO_DB_PATH") or os.getenv("OPERATOR_DB_PATH", "data/rivo.db")
-    )
-    resolved_mem_dir = Path(os.getenv("RIVO_MEMORY_DIR", "data/personal_memory"))
+    vault = PrivateVault()
+    vault.ensure_initialized()
+
+    env_db = os.getenv("RIVO_DB_PATH") or os.getenv("OPERATOR_DB_PATH")
+    resolved_db = db_path or (Path(env_db) if env_db else vault.db_path)
+
+    env_mem_dir = os.getenv("RIVO_MEMORY_DIR")
+    resolved_mem_dir = Path(env_mem_dir) if env_mem_dir else vault.personal_memory_dir
 
     client = OllamaClient(
         model=resolved_model,
@@ -71,7 +76,8 @@ def build_runtime(
         timeout=resolved_timeout,
     )
     planner = Planner(client=client)
-    policy_path = Path(os.getenv("RIVO_AUTONOMY_POLICY", "data/autonomy_policy.json"))
+    env_policy = os.getenv("RIVO_AUTONOMY_POLICY")
+    policy_path = Path(env_policy) if env_policy else vault.policy_path
     checker = permissions or PermissionChecker(policy_file=policy_path)
     store = TaskStore(db_path=resolved_db)
     memory = MemoryManager(db_path=resolved_db, memory_dir=resolved_mem_dir)
@@ -148,6 +154,7 @@ def build_runtime(
         "timeout": resolved_timeout,
         "workspace": resolved_workspace,
         "db_path": resolved_db,
+        "vault": vault,
         "client": client,
         "planner": planner,
         "permissions": checker,
