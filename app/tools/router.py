@@ -129,10 +129,14 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
         "triggers": {
             "remember", "memory", "memories", "recall", "forget", "save", "preference",
             "profile", "know", "about", "project", "agency", "history", "fact", "who",
-            "افتكر", "ذاكره", "احفظ", "تعرف", "مشروع", "وكاله",
+            "conversation", "conversations", "past", "earlier", "before", "style",
+            "voice", "chatgpt", "discussed", "talked",
+            "افتكر", "ذاكره", "احفظ", "تعرف", "مشروع", "وكاله", "كلامنا", "اسلوبي",
         },
         "tools": [
             "recall_memory",
+            "search_past_conversations",
+            "get_personal_voice_profile",
             "save_memory",
             "save_structured_memory",
             "list_memories",

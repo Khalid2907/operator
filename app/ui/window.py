@@ -36,6 +36,10 @@ from PySide6.QtWidgets import (
 
 from app.computer.handoff import HandoffController, HandoffState
 from app.main import build_runtime
+from app.personal_voice.trainer import (
+    build_personalized_ollama_model,
+    export_sft_dataset,
+)
 from app.security.permissions import ApprovalMode, PermissionChecker
 from app.ui.markdown_render import markdown_to_html
 from app.ui.screen_overlay import ScreenOverlayHUD
@@ -380,6 +384,7 @@ class RivoMainWindow(QMainWindow):
         self._init_shortcuts()
         self._refresh_history()
         self._refresh_memory_table()
+        self._refresh_personal_voice_view()
         self._refresh_settings_info()
         self._warm_up_model_async()
 
@@ -429,7 +434,7 @@ class RivoMainWindow(QMainWindow):
             handoff.set_state_callback(self.handoff_bridge.state_changed.emit)
 
     def _close_runtime(self) -> None:
-        for key in ("browser", "fs_index", "store", "memory", "kb"):
+        for key in ("browser", "fs_index", "personal_voice", "store", "memory", "kb"):
             obj = self._rt.get(key)
             if obj is not None:
                 try:
@@ -552,7 +557,7 @@ class RivoMainWindow(QMainWindow):
         self.status_label.setStyleSheet("color: #60a5fa; font-weight: 500;")
 
         self.quick_model_combo = QComboBox()
-        self.quick_model_combo.addItems(["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b"])
+        self.quick_model_combo.addItems(["rivo-personal", "qwen3.5:4b", "qwen3.5:2b", "qwen3.5:9b"])
         self.quick_model_combo.setCurrentText(self._rt["model"])
         self.quick_model_combo.setToolTip("Switch local Ollama model (2b is ~2x faster)")
         self.quick_model_combo.currentTextChanged.connect(self._on_quick_model_changed)
@@ -613,6 +618,7 @@ class RivoMainWindow(QMainWindow):
         self.tabs.addTab(self._build_approval_tab(), "Approval Center")
         self.tabs.addTab(self._build_history_tab(), "Task History")
         self.tabs.addTab(self._build_memory_tab(), "Personal Memory")
+        self.tabs.addTab(self._build_personal_voice_tab(), "Personal Voice")
         self.tabs.addTab(self._build_settings_tab(), "Settings & Voice")
         root_layout.addWidget(self.tabs)
 
@@ -851,6 +857,82 @@ class RivoMainWindow(QMainWindow):
         layout.addLayout(btn_row)
         return tab
 
+    def _build_personal_voice_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        self.pv_stats_label = QLabel("Personal Voice Engine (stored locally in ~/.rivo-private/)")
+        self.pv_stats_label.setWordWrap(True)
+        self.pv_stats_label.setStyleSheet(
+            "background:#111520; border:1px solid #263044; border-radius:6px; padding:8px 10px; color:#cbd5e1;"
+        )
+        layout.addWidget(self.pv_stats_label)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Context:"))
+        self.pv_context_combo = QComboBox()
+        self.pv_context_combo.addItems(
+            ["all", "programming", "technical", "design", "business", "academic", "professional", "casual", "general"]
+        )
+        self.pv_context_combo.currentTextChanged.connect(self._refresh_personal_voice_view)
+
+        self.pv_search_input = QLineEdit()
+        self.pv_search_input.setPlaceholderText("Search local past conversations & style examples…")
+        self.pv_search_input.returnPressed.connect(self._on_search_personal_voice)
+
+        search_btn = QPushButton("Search")
+        search_btn.clicked.connect(self._on_search_personal_voice)
+
+        self.pv_learning_checkbox = QCheckBox("Continuous Learning")
+        self.pv_learning_checkbox.setChecked(True)
+        self.pv_learning_checkbox.toggled.connect(self._on_toggle_pv_learning)
+
+        top.addWidget(self.pv_context_combo)
+        top.addWidget(self.pv_search_input, stretch=1)
+        top.addWidget(search_btn)
+        top.addWidget(self.pv_learning_checkbox)
+        layout.addLayout(top)
+
+        self.pv_table = QTableWidget(0, 6)
+        self.pv_table.setAlternatingRowColors(True)
+        self.pv_table.verticalHeader().setVisible(False)
+        self.pv_table.verticalHeader().setDefaultSectionSize(28)
+        self.pv_table.setHorizontalHeaderLabels(
+            ["ID", "Context", "Lang", "Type", "Date", "Example User Message"]
+        )
+        self.pv_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.pv_table.setColumnWidth(0, 60)
+        self.pv_table.setColumnWidth(1, 105)
+        self.pv_table.setColumnWidth(2, 65)
+        self.pv_table.setColumnWidth(3, 95)
+        self.pv_table.setColumnWidth(4, 95)
+        self.pv_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        layout.addWidget(self.pv_table)
+
+        btn_row = QHBoxLayout()
+        exclude_btn = QPushButton("Exclude Selected")
+        exclude_btn.setObjectName("dangerBtn")
+        exclude_btn.clicked.connect(self._on_exclude_pv_example)
+
+        reanalyze_btn = QPushButton("Re-Analyze Profile")
+        reanalyze_btn.setObjectName("secondaryBtn")
+        reanalyze_btn.clicked.connect(self._on_reanalyze_pv_profile)
+
+        export_sft_btn = QPushButton("Export SFT Dataset (JSONL)")
+        export_sft_btn.setObjectName("secondaryBtn")
+        export_sft_btn.clicked.connect(self._on_export_sft_dataset)
+
+        build_model_btn = QPushButton("Rebuild rivo-personal Model")
+        build_model_btn.clicked.connect(self._on_rebuild_personal_model)
+
+        btn_row.addWidget(exclude_btn)
+        btn_row.addWidget(reanalyze_btn)
+        btn_row.addWidget(export_sft_btn)
+        btn_row.addWidget(build_model_btn)
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+        return tab
+
     def _build_settings_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -858,7 +940,7 @@ class RivoMainWindow(QMainWindow):
         form = QFormLayout()
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
-        self.model_combo.addItems(["qwen3.5:4b", "qwen3.5:9b", "qwen3.5:2b"])
+        self.model_combo.addItems(["rivo-personal", "qwen3.5:4b", "qwen3.5:9b", "qwen3.5:2b"])
         self.model_combo.setCurrentText(self._rt["model"])
 
         self.url_input = QLineEdit(self._rt["base_url"])
@@ -1525,6 +1607,7 @@ class RivoMainWindow(QMainWindow):
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
         self._refresh_history()
         self._refresh_memory_table()
+        self._refresh_personal_voice_view()
         self._refresh_settings_info()
 
         if self.speaker.enabled:
@@ -1738,6 +1821,109 @@ class RivoMainWindow(QMainWindow):
         bundle = self._rt["memory"].personal.export_json_bundle(include_restricted=False)
         Path(path).write_text(bundle, encoding="utf-8")
         QMessageBox.information(self, "Export Complete", f"Exported personal memory to {path}")
+
+    def _refresh_personal_voice_view(self) -> None:
+        pv = self._rt.get("personal_voice")
+        if pv is None or not hasattr(self, "pv_table"):
+            return
+        prof = pv.profile
+        corpus = prof.get("corpus_summary") or {}
+        metrics = prof.get("measured_metrics") or {}
+        lang = metrics.get("language_distribution_pct") or {}
+        self.pv_stats_label.setText(
+            f"Private Vault Corpus: {corpus.get('conversations', 0):,} conversations • "
+            f"{corpus.get('active_interactions', 0):,} active turns ({corpus.get('excluded_interactions', 0)} excluded) | "
+            f"Languages: {lang.get('english', 0)}% EN, {lang.get('arabic', 0)}% AR, {lang.get('mixed_or_arabizi', 0)}% Mixed | "
+            f"Median prompt: {metrics.get('median_user_words', 0)} words • Short direct: {metrics.get('short_direct_messages_pct', 0)}%"
+        )
+        ctx = self.pv_context_combo.currentText()
+        rows = pv.store.list_interactions(limit=80, context=None if ctx == "all" else ctx)
+        self._populate_pv_rows(rows)
+
+    def _populate_pv_rows(self, rows: list[dict[str, Any]]) -> None:
+        self.pv_table.setRowCount(len(rows))
+        for r_idx, row in enumerate(rows):
+            vals = [
+                str(row.get("id", "")),
+                str(row.get("context", "")),
+                str(row.get("language_mix", "")),
+                str(row.get("message_type", "")),
+                str(row.get("created_at", ""))[:10],
+                " ".join(str(row.get("user_text", "")).split())[:180],
+            ]
+            for c_idx, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                item.setFlags(item.flags() ^ Qt.ItemFlag.ItemIsEditable)
+                self.pv_table.setItem(r_idx, c_idx, item)
+
+    def _on_search_personal_voice(self) -> None:
+        pv = self._rt.get("personal_voice")
+        if pv is None:
+            return
+        q = self.pv_search_input.text().strip()
+        if not q:
+            self._refresh_personal_voice_view()
+            return
+        ctx = self.pv_context_combo.currentText()
+        hits = pv.store.search_interactions(q, context=None if ctx == "all" else ctx, limit=30)
+        self._populate_pv_rows(hits)
+
+    def _on_toggle_pv_learning(self, enabled: bool) -> None:
+        pv = self._rt.get("personal_voice")
+        if pv is not None:
+            pv.learning_enabled = bool(enabled)
+
+    def _on_exclude_pv_example(self) -> None:
+        pv = self._rt.get("personal_voice")
+        if pv is None:
+            return
+        rows = self.pv_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        item = self.pv_table.item(rows[0].row(), 0)
+        if item is None:
+            return
+        pv.store.set_excluded(int(item.text()), True)
+        pv.refresh_profile()
+        self._refresh_personal_voice_view()
+
+    def _on_reanalyze_pv_profile(self) -> None:
+        pv = self._rt.get("personal_voice")
+        if pv is None:
+            return
+        pv.refresh_profile()
+        self._refresh_personal_voice_view()
+        QMessageBox.information(self, "Personal Voice Updated", "Re-analyzed local style profile from active examples.")
+
+    def _on_export_sft_dataset(self) -> None:
+        pv = self._rt.get("personal_voice")
+        vault = self._rt.get("vault")
+        if pv is None or vault is None:
+            return
+        summary = export_sft_dataset(pv.store, vault.sft_dir)
+        QMessageBox.information(
+            self,
+            "SFT Dataset Exported (Private Vault)",
+            f"Exported {summary['train_examples']} train + {summary['valid_examples']} valid ChatML JSONL examples\n"
+            f"into isolated vault: {vault.sft_dir} (chmod 700/600, outside Git).",
+        )
+
+    def _on_rebuild_personal_model(self) -> None:
+        pv = self._rt.get("personal_voice")
+        vault = self._rt.get("vault")
+        if pv is None or vault is None:
+            return
+        pv.refresh_profile()
+        res = build_personalized_ollama_model(pv.profile, vault.modelfile_path)
+        if res.get("ok"):
+            QMessageBox.information(
+                self,
+                "rivo-personal Updated",
+                f"Local Ollama model '{res['model_name']}' built from {res['base_model']}.\n"
+                "Select 'rivo-personal' from the Model dropdown anytime.",
+            )
+        else:
+            QMessageBox.warning(self, "Model Build Failed", str(res.get("error", "Unknown error")))
 
     def _on_apply_settings(self) -> None:
         if self._worker is not None and self._worker.isRunning():

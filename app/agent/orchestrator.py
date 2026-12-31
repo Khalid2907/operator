@@ -15,6 +15,7 @@ from app.computer.session_state import ComputerSessionState
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
 from app.llm.schemas import ExecutionPlan
+from app.personal_voice.engine import PersonalVoiceEngine
 from app.security.permissions import PermissionChecker
 from app.security.redactor import SecretRedactor, get_default_redactor
 from app.security.untrusted import fence_tool_output_for_model, is_web_taint_source_tool
@@ -164,6 +165,7 @@ class Orchestrator:
         planner: Planner | None = None,
         store: TaskStore | None = None,
         memory: MemoryManager | None = None,
+        personal_voice: PersonalVoiceEngine | None = None,
         skills: SkillRegistry | None = None,
         redactor: SecretRedactor | None = None,
         session_state: ComputerSessionState | None = None,
@@ -182,6 +184,7 @@ class Orchestrator:
         self.planner = planner
         self.store = store
         self.memory = memory
+        self.personal_voice = personal_voice
         self.skills = skills
         self.redactor = redactor or get_default_redactor()
         self.session_state = session_state or ComputerSessionState()
@@ -309,6 +312,10 @@ class Orchestrator:
         # Single-System-Message Folding: Qwen 3.5 chat templates degrade when multiple
         # `role: "system"` messages appear after index 0, so merge all system context into messages[0].
         system_sections: list[str] = [self.system_prompt]
+        if self.personal_voice is not None:
+            voice_ctx = self.personal_voice.format_style_context(goal)
+            if voice_ctx:
+                system_sections.append(voice_ctx)
         if self.memory is not None:
             mem_ctx = self.memory.format_context(query=goal)
             if mem_ctx:
@@ -460,6 +467,11 @@ class Orchestrator:
                         answer,
                         tools_summary=", ".join(completed_summaries[-6:]),
                     )
+                    if self.personal_voice is not None:
+                        try:
+                            self.personal_voice.record_live_interaction(goal, answer)
+                        except Exception:
+                            pass
                     if self.store is not None and task_id is not None:
                         self.store.finish_task(
                             task_id=task_id,

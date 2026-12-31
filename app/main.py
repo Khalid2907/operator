@@ -19,6 +19,7 @@ from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
+from app.personal_voice.engine import PersonalVoiceEngine, register_personal_voice_tools
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.retrieval import KnowledgeBase, register_rag_tools
 from app.security.permissions import PermissionChecker
@@ -82,6 +83,10 @@ def build_runtime(
     checker = permissions or PermissionChecker(policy_file=policy_path)
     store = TaskStore(db_path=resolved_db)
     memory = MemoryManager(db_path=resolved_db, memory_dir=resolved_mem_dir)
+    personal_voice = PersonalVoiceEngine(
+        db_path=vault.personal_voice_db_path,
+        profile_path=vault.personal_voice_profile_path,
+    )
     kb = KnowledgeBase(
         db_path=resolved_db,
         embedder=OllamaEmbedder(client=client, model=embed_model),
@@ -114,6 +119,7 @@ def build_runtime(
         on_overlay=_forward_overlay,
     )
     register_memory_tools(registry, memory)
+    register_personal_voice_tools(registry, personal_voice)
     register_rag_tools(registry, kb, resolved_workspace)
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -150,6 +156,7 @@ def build_runtime(
         planner=planner,
         store=store,
         memory=memory,
+        personal_voice=personal_voice,
         skills=skills,
         session_state=session_state,
         handoff=handoff,
@@ -167,6 +174,7 @@ def build_runtime(
         "db_path": resolved_db,
         "vault": vault,
         "skills": skills,
+        "personal_voice": personal_voice,
         "client": client,
         "planner": planner,
         "permissions": checker,
@@ -301,6 +309,7 @@ def run_cli() -> None:
     finally:
         rt["browser"].close()
         rt["fs_index"].close()
+        rt["personal_voice"].close()
         store.close()
         memory.close()
         kb.close()
