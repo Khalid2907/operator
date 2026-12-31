@@ -30,7 +30,8 @@ ENV/
 .vscode/
 .idea/
 
-# Runtime data, sandbox & private training vaults (NEVER commit)
+# Runtime data, sandbox, third-party reference repos & private training vaults (NEVER commit)
+References/
 data/
 workspace/
 private/

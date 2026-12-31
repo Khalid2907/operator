@@ -1,4 +1,10 @@
 {
   "venvPath": ".",
-  "venv": ".venv"
+  "venv": ".venv",
+  "exclude": [
+    "References",
+    "data",
+    "workspace",
+    ".venv"
+  ]
 }

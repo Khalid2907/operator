@@ -126,6 +126,11 @@ class TestSkyDiveVoiceHandoff(unittest.TestCase):
         hc.begin_agent_control("Click button")
         self.assertEqual(hc.state, "agent_acting")
 
+        # Moving mouse while LLM is thinking (BEFORE Rivo moves cursor) must NOT falsely pause!
+        time.sleep(0.06)
+        self.assertFalse(hc.check_human_mouse_takeover(900, 500))
+        self.assertEqual(hc.state, "agent_acting")
+
         # Rivo's own cursor move within grace window must NOT trigger takeover
         hc.mark_agent_cursor_move(400, 300)
         self.assertFalse(hc.check_human_mouse_takeover(405, 302))
@@ -140,6 +145,94 @@ class TestSkyDiveVoiceHandoff(unittest.TestCase):
         self.assertTrue(hc.resume_agent_control("Continue now"))
         self.assertEqual(hc.state, "agent_acting")
         self.assertEqual(hc.pop_redirects(), ["Continue now"])
+
+    def test_desktop_first_routing_and_repeat_success_loop_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "workspace"
+            ws.mkdir()
+            native = _SkyDiveMockNative(ax_available=True)
+            perception = PerceptionEngine(ws, native=native)
+            desktop = DesktopController(native=native)
+            browser = BrowserController(ws, headless=True)
+            fs_index = FilesystemIndex(root / "rivo.db", authorized_roots=[ws])
+            handoff = HandoffController()
+            try:
+                from app.tools.router import ToolRouter
+
+                reg = ToolRegistry()
+                register_computer_tools(
+                    reg,
+                    workspace_root=ws,
+                    perception=perception,
+                    desktop=desktop,
+                    browser=browser,
+                    fs_index=fs_index,
+                    handoff=handoff,
+                )
+                router = ToolRouter(reg, max_tools=12)
+
+                # Real app & handoff requests route desktop tools, NEVER invisible headless browser_navigate!
+                discord_tools = router.route("Go to Discord and open a chat then send hi")
+                self.assertIn("focus_window", discord_tools)
+                self.assertIn("click_on_screen", discord_tools)
+                self.assertNotIn("browser_navigate", discord_tools)
+
+                handoff_tools = router.route("OK run the hand off")
+                self.assertIn("check_computer_permissions", handoff_tools)
+                self.assertIn("request_human_handoff", handoff_tools)
+                self.assertNotIn("browser_navigate", handoff_tools)
+
+                # request_human_handoff pauses until resumed
+                perms = PermissionChecker(mode="autonomous")
+                handoff.begin_agent_control("Sign in flow")
+                res_holder: list[dict[str, Any]] = []
+
+                def _run_handoff_tool() -> None:
+                    res_holder.append(
+                        reg.execute("request_human_handoff", {"reason": "Sign in to account"}, perms)
+                    )
+
+                t = threading.Thread(target=_run_handoff_tool)
+                t.start()
+                time.sleep(0.08)
+                self.assertEqual(handoff.state, "paused_human")
+                handoff.resume_agent_control()
+                t.join(timeout=2.0)
+                self.assertTrue(res_holder[0]["ok"])
+                self.assertTrue(res_holder[0]["result"]["resumed"])
+
+                # Universal repeat-call loop guard stops repeated identical ok=True tool calls
+                class _RepeatingLLM:
+                    model = "fake-loop"
+                    def __init__(self) -> None:
+                        self.seen_guard = False
+                        self.n = 0
+                    def chat_messages(self, messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+                        self.n += 1
+                        if any("loop_guard_blocked" in str(m.get("content", "")) for m in messages):
+                            self.seen_guard = True
+                            return {"role": "assistant", "content": "Stopped repeating."}
+                        return {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{"function": {"name": "get_active_window", "arguments": {}}}],
+                        }
+
+                loop_llm = _RepeatingLLM()
+                orch = Orchestrator(
+                    client=loop_llm,
+                    registry=reg,
+                    permissions=perms,
+                    system_prompt="You are Rivo.",
+                    max_steps=6,
+                )
+                ans = orch.run("Check window")
+                self.assertTrue(loop_llm.seen_guard)
+                self.assertIn("Stopped repeating", ans)
+            finally:
+                browser.close()
+                fs_index.close()
 
     def test_threaded_pause_and_resume_handoff(self) -> None:
         hc = HandoffController()

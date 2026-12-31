@@ -106,3 +106,13 @@ Tracks architecture decisions, modules built, concepts learned, tests run, bugs 
 - **Automated Pre-Commit & Pre-Push Privacy Gate (`scripts/privacy_guard.py`, `scripts/install_git_hooks.sh`):** Installed local Git hooks blocking forbidden directories/extensions (`data/`, `training_data/`, `*.db`, `*.wav`, `.env`, `*.pem`), credential patterns, and user-local blocklist terms stored exclusively inside `~/.rivo-private/privacy_blocklist.txt` (never committed to Git).
 - **Hardened Exclusions:** Updated `.gitignore` and `FilesystemIndex` (`EXCLUDED_DIR_NAMES`) so private vault and training folders are never staged or scanned by workspace indexing.
 
+---
+
+## 2026-12-31 — Real Desktop Screen Control First & Handoff Bug Fixes
+
+### Root Causes Fixed From Live Audit Logs
+1. **Invisible Headless Browser Chosen Over Real Mac Apps:** Fixed `ToolRouter` (`app/tools/router.py`) and prompts (`app/llm/prompts.py`) to dynamically include installed macOS app names and route `desktop_screen` (`focus_window`, `open_browser_tab`, `click_on_screen`, `type_text`, `capture_screen`, `request_human_handoff`) while suppressing invisible headless `browser_navigate` for app/account/screen tasks.
+2. **12-Step Repeat-Call Loop on `ok=True` (404 Pages):** Upgraded `Orchestrator` loop guard to block 3 consecutive identical tool calls even when `ok=True`.
+3. **False Mouse Takeover While Thinking & Missing Cancel Controls:** Armed physical mouse-takeover monitoring in `HandoffController` ONLY after Rivo actually moves/clicks the cursor, hid the glowing overlay border during plain text chat, added `request_human_handoff` tool + HUD **Stop Task** button.
+4. **Native Mach-O `Rivo.app` Launcher + One-Click macOS Permission Button:** Replaced the bash launcher script with compiled Swift Mach-O binary (`app/ui/macos_launcher.swift`, ad-hoc signed with `com.khalid.rivo`) so macOS TCC properly binds Accessibility & Screen Recording permissions to `/Applications/Rivo.app`, paired with a live `Grant AX+Screen` / `Screen: Ready` header button in `RivoMainWindow`.
+

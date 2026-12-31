@@ -40,18 +40,18 @@ open /Applications/Rivo.app
 
 ### Running Tests & Evaluation Scorecard
 ```bash
-# Offline unit test suite (59 tests)
+# Offline unit test suite (60 tests)
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Benchmark evaluation scorecard
 python -m tests.eval_suite
 ```
 
-## Registered Tools (56)
+## Registered Tools (57)
 | Category | Tools | Default Risk / Autonomy Policy |
 | --- | --- | --- |
 | **System & Discovery** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows`, `discover_tools` | Safe (`screen_observation`) |
-| **Perception & Visual Guidance** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `ground_ui_target`, `annotate_screen`, `inspect_accessibility_tree`, `find_ui_element` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
+| **Perception, Guidance & Handoff** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `ground_ui_target`, `annotate_screen`, `request_human_handoff`, `inspect_accessibility_tree`, `find_ui_element` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
 | **Desktop Control** | `focus_window`, `open_application`, `open_browser_tab`, `open_url`, `get_active_app`, `list_running_apps`, `take_screenshot`, `send_notification`, `set_clipboard` | Safe (`app_launch` / `screen_observation`, fixed argv, no shell) |
 | **Direct Input & Screen Clicking** | `click_on_screen`, `click_element`, `click_coordinates`, `type_text`, `press_key`, `press_shortcut`, `scroll` | Approval required in `balanced`/`assisted`; auto in `autonomous` (`input_control`) |
 | **Browser Automation (Isolated)** | `browser_navigate`, `browser_search`, `browser_click`, `browser_read_page`, `browser_screenshot`, `fetch_webpage`, `extract_links` | Safe (`browser_interaction`; isolated ephemeral Chrome CDP / Playwright, SSRF-guarded) |
