@@ -11,8 +11,14 @@ build/
 venv/
 ENV/
 
-# Environment variables
+# Environment variables & secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Testing & caches
 .pytest_cache/
@@ -24,6 +30,20 @@ ENV/
 .vscode/
 .idea/
 
-# Runtime data & sandbox
+# Runtime data, sandbox & private training vaults (NEVER commit)
 data/
 workspace/
+private/
+personal_data/
+personal_memory/
+training_data/
+.rivo-private/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.wav
+*.m4a
+*.mp3
+privacy_blocklist.txt
