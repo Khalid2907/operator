@@ -628,8 +628,15 @@ class RivoMainWindow(QMainWindow):
         self.clear_btn.setObjectName("secondaryBtn")
         self.clear_btn.clicked.connect(self._on_clear_clicked)
 
+        self.resume_cp_btn = QPushButton("Resume Interrupted")
+        self.resume_cp_btn.setObjectName("secondaryBtn")
+        self.resume_cp_btn.setToolTip("Resume the last interrupted or cancelled task from its saved SQLite checkpoint.")
+        self.resume_cp_btn.clicked.connect(self._on_resume_checkpoint_clicked)
+        self.resume_cp_btn.setVisible(False)
+
         top_row.addLayout(title_col)
         top_row.addStretch()
+        top_row.addWidget(self.resume_cp_btn)
         top_row.addWidget(self.inspector_toggle_btn)
         top_row.addWidget(self.mute_btn)
         top_row.addWidget(self.hud_btn)
@@ -657,6 +664,7 @@ class RivoMainWindow(QMainWindow):
 
         self._refresh_screen_permission_badge()
         self._sync_wake_indicators()
+        self._refresh_resume_checkpoint_button()
 
     def _navigate_to(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
@@ -716,9 +724,9 @@ class RivoMainWindow(QMainWindow):
         chips_row = QHBoxLayout()
         chips_row.setSpacing(8)
         for chip_label, chip_prompt in (
+            ("Organize Downloads (Dry Run)", "Organize my Downloads folder (dry run only)"),
             ("Check screen readiness", "check now"),
             ("Open Calculator && click 7", "Open Calculator and click 7"),
-            ("Show my voice profile", "Show my personal voice profile"),
             ("List workspace files", "List files in my workspace"),
         ):
             chip = QPushButton(chip_label)
@@ -793,12 +801,26 @@ class RivoMainWindow(QMainWindow):
         )
         self.prompt_input.returnPressed.connect(self._on_send_clicked)
 
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setObjectName("secondaryBtn")
+        self.pause_btn.setToolTip("Pause or resume the currently running task (Esc also pauses).")
+        self.pause_btn.setVisible(False)
+        self.pause_btn.clicked.connect(self._on_pause_resume_toggled)
+
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("dangerBtn")
+        self.stop_btn.setToolTip("Cancel the currently running task and save a resumable checkpoint.")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self._on_cancel_task_requested)
+
         self.send_btn = QPushButton("Run")
         self.send_btn.setObjectName("sendMainBtn")
         self.send_btn.clicked.connect(self._on_send_clicked)
 
         input_row.addWidget(self.talk_btn)
         input_row.addWidget(self.prompt_input, stretch=1)
+        input_row.addWidget(self.pause_btn)
+        input_row.addWidget(self.stop_btn)
         input_row.addWidget(self.send_btn)
         layout.addWidget(composer)
         return tab
@@ -1062,8 +1084,13 @@ class RivoMainWindow(QMainWindow):
         form = QFormLayout()
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
-        self.model_combo.addItems(["rivo-personal", "qwen3.5:4b", "qwen3.5:9b", "qwen3.5:2b"])
+        self.model_combo.addItems(["qwen3.5:4b", "rivo-personal", "qwen3.5:9b", "qwen3.5:2b"])
         self.model_combo.setCurrentText(self._rt["model"])
+
+        self.routing_combo = QComboBox()
+        self.routing_combo.addItems(["Pinned (Primary Model)", "Auto (RAM-Aware Router)"])
+        mr = self._rt.get("model_router")
+        self.routing_combo.setCurrentIndex(1 if (mr is not None and mr.mode == "auto") else 0)
 
         self.url_input = QLineEdit(self._rt["base_url"])
         self.workspace_input = QLineEdit(str(self._rt["workspace"]))
@@ -1127,6 +1154,7 @@ class RivoMainWindow(QMainWindow):
         self.rate_spin.setSuffix(" wpm")
 
         form.addRow("Ollama Model:", self.model_combo)
+        form.addRow("Model Routing:", self.routing_combo)
         form.addRow("Ollama Base URL:", self.url_input)
         form.addRow("Workspace Folder:", self.workspace_input)
         form.addRow("Always-On Mic:", self.always_on_checkbox)
@@ -1529,13 +1557,45 @@ class RivoMainWindow(QMainWindow):
 
     def _on_cancel_task_requested(self) -> None:
         self.speaker.stop()
-        handoff: HandoffController | None = self._rt.get("handoff")
-        if handoff is not None:
-            handoff.cancel("Stopped by user")
+        agent = self._rt.get("agent")
+        if agent is not None and hasattr(agent, "cancel_current_task"):
+            agent.cancel_current_task("Stopped by user")
+        else:
+            handoff: HandoffController | None = self._rt.get("handoff")
+            if handoff is not None:
+                handoff.cancel("Stopped by user")
         if self._pending_approval:
             self._resolve_approval(False)
+        self.pause_btn.setVisible(False)
+        self.stop_btn.setVisible(False)
         self.hud.set_voice_state("idle", "Task stopped.")
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+        self._refresh_resume_checkpoint_button()
+
+    def _on_pause_resume_toggled(self) -> None:
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is None:
+            return
+        if handoff.is_paused():
+            handoff.resume_agent_control()
+            self.pause_btn.setText("Pause")
+        elif handoff.is_acting():
+            handoff.human_takeover("Paused from Workspace controls")
+            self.pause_btn.setText("Resume")
+
+    def _refresh_resume_checkpoint_button(self) -> None:
+        if not hasattr(self, "resume_cp_btn"):
+            return
+        store = self._rt.get("store")
+        cp = store.get_latest_resumable_checkpoint() if store is not None else None
+        self.resume_cp_btn.setVisible(cp is not None)
+        if cp is not None:
+            self.resume_cp_btn.setToolTip(f"Resume interrupted task: {str(cp.get('goal', ''))[:100]}")
+
+    def _on_resume_checkpoint_clicked(self) -> None:
+        self._navigate_to(0)
+        self.prompt_input.setText("continue where you stopped")
+        self._on_send_clicked()
 
     def _on_interrupt(self) -> None:
         """Immediate Skydive barge-in: silence TTS, stop listening, or take back computer control."""
@@ -1742,6 +1802,9 @@ class RivoMainWindow(QMainWindow):
             return
 
         self.send_btn.setEnabled(False)
+        self.pause_btn.setText("Pause")
+        self.pause_btn.setVisible(True)
+        self.stop_btn.setVisible(True)
         self.status_label.setText(f"Running… • Model: {self._rt['model']}")
         self.hud.set_voice_state("thinking", goal)
 
@@ -1828,6 +1891,44 @@ class RivoMainWindow(QMainWindow):
                 "border-radius:6px; padding:6px 10px; margin:6px 0; color:#e9d5ff; font-size:12px;'>"
                 f"<b>[LIVE VOICE REDIRECT]</b> {instr}</div>"
             )
+        elif etype == "plan_progress":
+            steps = event.get("steps") or []
+            completed = int(event.get("completed", 0))
+            total = int(event.get("total", len(steps)))
+            items_html = []
+            for s in steps:
+                st = str(s.get("status", "pending"))
+                icon = {"verified": "✅", "completed": "✓", "failed": "❌", "in_progress": "▶"}.get(st, "○")
+                items_html.append(
+                    f"<div>{icon} <b>{html.escape(str(s.get('step_id', '')))}</b> "
+                    f"[{html.escape(str(s.get('tool', '')))}] {html.escape(str(s.get('action', '')))} "
+                    f"<span style='color:#94a3b8;'>({html.escape(st)})</span></div>"
+                )
+            self.monitor_view.append(
+                "<div style='background:#101723; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; margin:4px 0; font-size:11.5px; color:#dbe2ef;'>"
+                f"<div style='font-weight:700; color:#38bdf8; margin-bottom:3px;'>PLAN PROGRESS ({completed}/{total})</div>"
+                + "".join(items_html)
+                + "</div>"
+            )
+        elif etype == "recovery":
+            err_type = html.escape(str(event.get("error_type", "error")))
+            attempt = event.get("attempt", 1)
+            tool_r = html.escape(str(event.get("tool", "")))
+            hint = html.escape(str(event.get("hint", "")))
+            self.monitor_view.append(
+                "<div style='background:#261a10; border-left:3px solid #f59e0b; border-radius:6px; padding:6px 10px; margin:4px 0; font-size:11.5px; color:#fde68a;'>"
+                f"<b>[RECOVERY #{attempt}]</b> {tool_r} ({err_type}) — {hint}</div>"
+            )
+        elif etype == "verification":
+            ver_n = int(event.get("verified_actions", 0))
+            fail_n = int(event.get("failed_actions", 0))
+            rec_n = int(event.get("recovery_attempts", 0))
+            ok_all = bool(event.get("all_verified"))
+            col = "#34d399" if ok_all else "#fbbf24"
+            self.monitor_view.append(
+                f"<div style='color:{col}; font-size:11.5px; font-weight:600; margin:4px 0;'>"
+                f"✓ Verification: {ver_n} verified • {fail_n} failed • {rec_n} recovery attempts</div>"
+            )
         elif etype == "metrics":
             ptok = event.get("prompt_tokens", 0)
             etok = event.get("eval_tokens", 0)
@@ -1852,7 +1953,10 @@ class RivoMainWindow(QMainWindow):
             "</div>"
         )
         self.send_btn.setEnabled(True)
+        self.pause_btn.setVisible(False)
+        self.stop_btn.setVisible(False)
         self.status_label.setText(f"Ready • Model: {self._rt['model']}")
+        self._refresh_resume_checkpoint_button()
         self._refresh_history()
         self._refresh_memory_table()
         self._refresh_personal_voice_view()
@@ -1875,8 +1979,11 @@ class RivoMainWindow(QMainWindow):
             f"<div style='color:#fca5a5; margin:4px 0;'><b>[ERROR]</b> {safe_err}</div>"
         )
         self.send_btn.setEnabled(True)
+        self.pause_btn.setVisible(False)
+        self.stop_btn.setVisible(False)
         self.status_label.setText(f"Error • Model: {self._rt['model']}")
         self.hud.set_voice_state("error", error)
+        self._refresh_resume_checkpoint_button()
         self._refresh_history()
         self._maybe_resume_wake_daemon()
 
@@ -1888,7 +1995,34 @@ class RivoMainWindow(QMainWindow):
             handoff.enter_approval_wait(tool_name)
         play_sound_cue("approve")
         self.approval_status.setText(f"APPROVAL REQUIRED: {tool_name}")
-        self.approval_details.setPlainText(f"Tool: {tool_name}\n\nArguments:\n{args_json}")
+        details_text = f"Tool: {tool_name}\n\nArguments:\n{args_json}"
+        if tool_name == "execute_directory_organization":
+            try:
+                parsed_args = json.loads(args_json)
+                plan_id = str(parsed_args.get("plan_id", ""))
+                tx_store = self._rt.get("tx_store")
+                if plan_id and tx_store is not None:
+                    tx = tx_store.load(plan_id)
+                    cats = ", ".join(f"{k}: {v}" for k, v in (tx.summary.get("categories") or {}).items())
+                    sample = "\n".join(
+                        f"  • {Path(op.source).name}  →  {op.category}/{Path(op.destination).name}"
+                        for op in tx.operations[:20]
+                    )
+                    more = f"\n  … (+{len(tx.operations) - 20} more)" if len(tx.operations) > 20 else ""
+                    details_text = (
+                        f"BULK DIRECTORY ORGANIZATION — DRY-RUN PLAN ({plan_id})\n"
+                        f"Target folder: {tx.root_dir}\n"
+                        f"Planned moves: {len(tx.operations)} (SHA-256 verified, full rollback available)\n"
+                        f"Categories: {cats}\n"
+                        f"Conflicts safely renamed: {tx.summary.get('conflicts_resolved', 0)} | "
+                        f"Exact duplicates preserved: {len(tx.duplicates)} | "
+                        f"Ambiguous (-> Other): {len(tx.ambiguous)} | "
+                        f"Skipped (hidden/partial/dirs): {len(tx.skipped)}\n\n"
+                        f"Preview:\n{sample}{more}"
+                    )
+            except Exception:
+                pass
+        self.approval_details.setPlainText(details_text)
         self.approve_btn.setEnabled(True)
         self.always_allow_btn.setEnabled(True)
         self.deny_btn.setEnabled(True)
@@ -2186,6 +2320,9 @@ class RivoMainWindow(QMainWindow):
             base_url=self.url_input.text().strip() or "http://localhost:11434",
             workspace=Path(self.workspace_input.text().strip() or "workspace"),
         )
+        mr = self._rt.get("model_router")
+        if mr is not None:
+            mr.mode = "auto" if self.routing_combo.currentIndex() == 1 else "pinned"
         self._auto_send_voice = self.hands_free_checkbox.isChecked()
         new_locale = self.locale_combo.currentText().strip() or "en-US"
         locale_changed = new_locale != self.recognizer.locale
