@@ -53,6 +53,8 @@ class VoicePreferencesStore:
 
     DEFAULTS: dict[str, Any] = {
         "run_in_background": True,
+        "always_on_voice": True,
+        "background_wake_only": True,
         "wake_word_enabled": True,
         "require_wake_prefix": False,
         "tts_enabled": True,

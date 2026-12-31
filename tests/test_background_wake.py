@@ -8,7 +8,7 @@ from app.voice.background import (
     is_launch_at_login_enabled,
     set_launch_at_login,
 )
-from app.voice.wake import extract_wake_command
+from app.voice.wake import extract_wake_command, is_trivial_noise
 
 
 class TestBackgroundAndWakeWord(unittest.TestCase):
@@ -58,6 +58,12 @@ class TestBackgroundAndWakeWord(unittest.TestCase):
         self.assertIsNotNone(strict_ok)
         assert strict_ok is not None
         self.assertEqual(strict_ok.command, "open notes")
+
+    def test_open_mic_trivial_noise_filter(self) -> None:
+        for junk in ("", " ", "a", "uh", "um", "hmm", "آه"):
+            self.assertTrue(is_trivial_noise(junk))
+        for valid in ("ok", "no", "yes", "stop", "pause", "open Safari", "لا", "كمل"):
+            self.assertFalse(is_trivial_noise(valid))
 
     def test_voice_preferences_store_persists_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

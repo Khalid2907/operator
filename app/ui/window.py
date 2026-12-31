@@ -203,6 +203,9 @@ class HandoffSignalBridge(QObject):
 
 class WakeSignalBridge(QObject):
     wake_detected = Signal(str, str, str)
+    utterance_detected = Signal(str)
+    partial_received = Signal(str)
+    level_received = Signal(float)
     state_changed = Signal(str)
     wake_error = Signal(str)
 
@@ -240,6 +243,9 @@ class RivoMainWindow(QMainWindow):
 
         self.wake_bridge = WakeSignalBridge()
         self.wake_bridge.wake_detected.connect(self._on_wake_word_triggered)
+        self.wake_bridge.utterance_detected.connect(self._on_live_utterance)
+        self.wake_bridge.partial_received.connect(self._on_live_partial)
+        self.wake_bridge.level_received.connect(self._on_live_level)
         self.wake_bridge.state_changed.connect(self._on_wake_state_changed)
         self.wake_bridge.wake_error.connect(self._on_wake_error)
 
@@ -266,7 +272,9 @@ class RivoMainWindow(QMainWindow):
         prefs = self._prefs_store.load()
 
         self._run_in_background: bool = bool(prefs.get("run_in_background", True))
-        self._wake_enabled: bool = bool(prefs.get("wake_word_enabled", True))
+        self._always_on_voice: bool = bool(prefs.get("always_on_voice", True))
+        self._background_wake_only: bool = bool(prefs.get("background_wake_only", True))
+        self._wake_enabled: bool = bool(prefs.get("wake_word_enabled", True)) or self._always_on_voice
         self._require_wake_prefix: bool = bool(prefs.get("require_wake_prefix", False))
         self._auto_send_voice: bool = bool(prefs.get("hands_free", True))
         self._wake_state: str = "stopped"
@@ -281,13 +289,22 @@ class RivoMainWindow(QMainWindow):
             locale=str(prefs.get("locale", "en-US")),
             silence_seconds=1.1,
         )
+        start_mode = (
+            "open"
+            if (self._always_on_voice and not (start_in_background and self._background_wake_only))
+            else "wake"
+        )
         self.wake_daemon = WakeWordDaemon(
             self.recognizer,
             on_wake=lambda m: self.wake_bridge.wake_detected.emit(m.matched_phrase, m.command, m.transcript),
+            on_utterance=self.wake_bridge.utterance_detected.emit,
+            on_partial=self.wake_bridge.partial_received.emit,
+            on_level=self.wake_bridge.level_received.emit,
             on_state=self.wake_bridge.state_changed.emit,
             on_error=self.wake_bridge.wake_error.emit,
             echo_checker=self.speaker.is_own_echo,
             require_prefix=self._require_wake_prefix,
+            initial_mode=start_mode,
         )
 
         self._build_ui()
@@ -395,10 +412,10 @@ class RivoMainWindow(QMainWindow):
         menu.addAction(talk_act)
         menu.addSeparator()
 
-        wake_act = QAction('Always-On Voice Wake ("Hey Rivo")', menu)
+        wake_act = QAction("Always-On Live Voice (No Talk Button)", menu)
         wake_act.setCheckable(True)
-        wake_act.setChecked(self._wake_enabled)
-        wake_act.triggered.connect(self._set_wake_enabled)
+        wake_act.setChecked(self._always_on_voice)
+        wake_act.triggered.connect(self._set_always_on_voice)
         menu.addAction(wake_act)
 
         bg_act = QAction("Keep Running in Background When Closed", menu)
@@ -453,6 +470,9 @@ class RivoMainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+        if self._always_on_voice and self._wake_enabled:
+            self.wake_daemon.set_mode("open")
+            self._sync_wake_indicators()
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -551,12 +571,12 @@ class RivoMainWindow(QMainWindow):
         )
         self.perms_btn.clicked.connect(self._on_grant_screen_permissions)
 
-        self.wake_btn = QPushButton('Wake: "Hey Rivo"' if self._wake_enabled else "Wake: Off")
+        self.wake_btn = QPushButton("Mic: Always On" if self._always_on_voice else ('Wake: "Hey Rivo"' if self._wake_enabled else "Mic: Off"))
         self.wake_btn.setObjectName("secondaryBtn")
         self.wake_btn.setToolTip(
-            'Toggle always-on local background voice activation ("Hey Rivo" / "Rivo" / "يا ريفو").'
+            "Toggle continuous Always-On Voice Control (just speak naturally without pressing Talk)."
         )
-        self.wake_btn.clicked.connect(lambda: self._set_wake_enabled(not self._wake_enabled))
+        self.wake_btn.clicked.connect(lambda: self._set_always_on_voice(not self._always_on_voice))
 
         fc_layout.addWidget(lbl_model)
         fc_layout.addWidget(self.quick_model_combo)
@@ -1049,13 +1069,23 @@ class RivoMainWindow(QMainWindow):
         self.workspace_input = QLineEdit(str(self._rt["workspace"]))
 
         # Voice & background wake controls
+        self.always_on_checkbox = QCheckBox(
+            "Always-on live voice (just speak naturally — no need to press Talk)"
+        )
+        self.always_on_checkbox.setChecked(self._always_on_voice)
+
+        self.bg_wake_only_checkbox = QCheckBox(
+            'Switch to "Hey Rivo" wake-only when hidden in macOS menu bar'
+        )
+        self.bg_wake_only_checkbox.setChecked(self._background_wake_only)
+
         self.wake_checkbox = QCheckBox(
-            'Always-on background voice wake ("Hey Rivo" / "Rivo" / "يا ريفو")'
+            'Enable background voice wake ("Hey Rivo" / "Rivo" / "يا ريفو")'
         )
         self.wake_checkbox.setChecked(self._wake_enabled)
 
         self.wake_prefix_checkbox = QCheckBox(
-            'Require prefix ("Hey Rivo" / "OK Rivo" only; reduces false triggers)'
+            'Require prefix in wake-only mode ("Hey Rivo" / "OK Rivo" only)'
         )
         self.wake_prefix_checkbox.setChecked(self._require_wake_prefix)
 
@@ -1099,6 +1129,8 @@ class RivoMainWindow(QMainWindow):
         form.addRow("Ollama Model:", self.model_combo)
         form.addRow("Ollama Base URL:", self.url_input)
         form.addRow("Workspace Folder:", self.workspace_input)
+        form.addRow("Always-On Mic:", self.always_on_checkbox)
+        form.addRow("Hidden Wake Guard:", self.bg_wake_only_checkbox)
         form.addRow("Voice Wake:", self.wake_checkbox)
         form.addRow("Wake Strictness:", self.wake_prefix_checkbox)
         form.addRow("Background Mode:", self.background_checkbox)
@@ -1141,6 +1173,9 @@ class RivoMainWindow(QMainWindow):
         else:
             self.hud.show()
             self.hud.raise_()
+            if self._always_on_voice and self._wake_enabled:
+                self.wake_daemon.set_mode("open")
+                self._sync_wake_indicators()
 
     def _on_mute_toggled(self) -> None:
         new_enabled = not self.speaker.enabled
@@ -1158,13 +1193,52 @@ class RivoMainWindow(QMainWindow):
         self._prefs_store.save({"run_in_background": self._run_in_background})
         self._refresh_settings_info()
 
+    def _set_always_on_voice(self, enabled: bool) -> None:
+        self._always_on_voice = bool(enabled)
+        if hasattr(self, "always_on_checkbox"):
+            self.always_on_checkbox.setChecked(self._always_on_voice)
+        if self._tray_wake_action is not None:
+            self._tray_wake_action.setChecked(self._always_on_voice)
+
+        if self._always_on_voice:
+            self._wake_enabled = True
+            if hasattr(self, "wake_checkbox"):
+                self.wake_checkbox.setChecked(True)
+            self.wake_daemon.set_mode("open")
+            if os.getenv("QT_QPA_PLATFORM") != "offscreen":
+                self.wake_daemon.start()
+        else:
+            if self._wake_enabled:
+                self.wake_daemon.set_mode("wake")
+            else:
+                self.wake_daemon.stop()
+
+        self._prefs_store.save(
+            {
+                "always_on_voice": self._always_on_voice,
+                "wake_word_enabled": self._wake_enabled,
+            }
+        )
+        self._sync_wake_indicators()
+        self._refresh_settings_info()
+
     def _set_wake_enabled(self, enabled: bool) -> None:
         self._wake_enabled = bool(enabled)
+        if not self._wake_enabled:
+            self._always_on_voice = False
+            if hasattr(self, "always_on_checkbox"):
+                self.always_on_checkbox.setChecked(False)
         self.wake_checkbox.setChecked(self._wake_enabled)
         if self._tray_wake_action is not None:
-            self._tray_wake_action.setChecked(self._wake_enabled)
-        self._prefs_store.save({"wake_word_enabled": self._wake_enabled})
+            self._tray_wake_action.setChecked(self._always_on_voice)
+        self._prefs_store.save(
+            {
+                "wake_word_enabled": self._wake_enabled,
+                "always_on_voice": self._always_on_voice,
+            }
+        )
         if self._wake_enabled:
+            self.wake_daemon.set_mode("open" if self._always_on_voice else "wake")
             if os.getenv("QT_QPA_PLATFORM") != "offscreen":
                 self.wake_daemon.start()
         else:
@@ -1176,41 +1250,65 @@ class RivoMainWindow(QMainWindow):
         if not hasattr(self, "wake_btn"):
             return
         if self._wake_enabled:
-            if self._wake_state == "listening":
-                self.wake_btn.setText('Wake: "Hey Rivo"')
+            if self._wake_state == "live" or (self._always_on_voice and self.wake_daemon.mode == "open" and self._wake_state != "paused"):
+                self.wake_btn.setText("Mic: Always On")
                 self.wake_btn.setStyleSheet(
                     "background-color:#14532d; color:#86efac; border:1px solid #166534; "
-                    "border-radius:6px; padding:6px 10px; font-weight:600;"
+                    "border-radius:8px; padding:7px 12px; font-weight:700;"
                 )
                 tray_state = "listening"
-                tray_label = 'Rivo • Background Wake: Listening ("Hey Rivo")'
-            elif self._wake_state == "paused":
-                self.wake_btn.setText("Wake: Paused")
+                tray_label = "Rivo • Always-On Voice: Live (just speak)"
+            elif self._wake_state == "listening":
+                self.wake_btn.setText('Wake: "Hey Rivo"')
                 self.wake_btn.setStyleSheet(
-                    "background-color:#1e293b; color:#cbd5e1; border:1px solid #334155; "
-                    "border-radius:6px; padding:6px 10px; font-weight:600;"
-                )
-                tray_state = "paused"
-                tray_label = "Rivo • Wake Paused (Mic Active / Speaking)"
-            else:
-                self.wake_btn.setText("Wake: Starting…")
-                self.wake_btn.setStyleSheet(
-                    "background-color:#1e3a5f; color:#93c5fd; border:1px solid #2563eb; "
-                    "border-radius:6px; padding:6px 10px; font-weight:600;"
+                    "background-color:#0e3a4a; color:#67e8f9; border:1px solid #0e7490; "
+                    "border-radius:8px; padding:7px 12px; font-weight:600;"
                 )
                 tray_state = "ready"
-                tray_label = 'Rivo • Background Wake: Starting ("Hey Rivo")…'
+                tray_label = 'Rivo • Background Wake: Listening ("Hey Rivo")'
+            elif self._wake_state == "paused":
+                self.wake_btn.setText("Mic: Paused")
+                self.wake_btn.setStyleSheet(
+                    "background-color:#1e293b; color:#cbd5e1; border:1px solid #334155; "
+                    "border-radius:8px; padding:7px 12px; font-weight:600;"
+                )
+                tray_state = "paused"
+                tray_label = "Rivo • Mic Paused (Speaking / Manual)"
+            else:
+                self.wake_btn.setText("Mic: Starting…")
+                self.wake_btn.setStyleSheet(
+                    "background-color:#1e3a5f; color:#93c5fd; border:1px solid #2563eb; "
+                    "border-radius:8px; padding:7px 12px; font-weight:600;"
+                )
+                tray_state = "ready"
+                tray_label = "Rivo • Starting Always-On Voice…"
         else:
-            self.wake_btn.setText("Wake: Off")
+            self.wake_btn.setText("Mic: Off")
             self.wake_btn.setStyleSheet("")
             tray_state = "off"
-            tray_label = "Rivo • Background Wake: Off"
+            tray_label = "Rivo • Always-On Mic: Off"
 
         if self._tray_icon is not None:
             self._tray_icon.setIcon(_build_tray_icon(tray_state))
             self._tray_icon.setToolTip(tray_label)
         if self._tray_status_action is not None:
             self._tray_status_action.setText(tray_label)
+
+    def _on_live_level(self, rms: float) -> None:
+        self.hud.set_level(rms)
+
+    def _on_live_partial(self, text: str) -> None:
+        if self.speaker.is_speaking:
+            return
+        self.prompt_input.setText(text)
+        self.hud.set_voice_state("listening", text)
+        self.status_label.setText(f"Listening live… {text[:40]}")
+
+    def _on_live_utterance(self, text: str) -> None:
+        """Handle a complete spoken command from Always-On Live Voice (zero Talk button press!)."""
+        if self.speaker.is_speaking:
+            return
+        self._on_voice_final(text)
 
     def _on_wake_state_changed(self, state: str) -> None:
         self._wake_state = state
@@ -1248,7 +1346,7 @@ class RivoMainWindow(QMainWindow):
         self.speaker.stop()
         play_sound_cue("start")
 
-        # Always reveal the SkyDive floating HUD pill (works even when main window is hidden in background!)
+        # Always reveal the SkyDive floating HUD pill & promote to live open-mic conversation!
         self.hud.show()
         self.hud.raise_()
 
@@ -1259,6 +1357,10 @@ class RivoMainWindow(QMainWindow):
             f"<b>[VOICE WAKE: {html.escape(phrase)}]</b> {safe_t}</div>"
         )
 
+        if self._always_on_voice:
+            self.wake_daemon.set_mode("open")
+            self._sync_wake_indicators()
+
         if command.strip():
             # One-shot wake + command ("Hey Rivo, open Calculator" / "Hey Rivo, check now")
             self.hud.set_voice_state("thinking", command)
@@ -1266,9 +1368,11 @@ class RivoMainWindow(QMainWindow):
             self._maybe_resume_wake_daemon()
             return
 
-        # Bare wake ("Hey Rivo" / "Rivo") -> pop HUD & start listening immediately!
+        # Bare wake ("Hey Rivo" / "Rivo") -> pop HUD & resume live listening (or start manual talk if always-on is off)
         self.hud.set_voice_state("listening", "I'm listening… speak your command")
-        if self._voice_worker is None or not self._voice_worker.isRunning():
+        if self._always_on_voice and self.wake_daemon.is_running:
+            self._maybe_resume_wake_daemon()
+        elif self._voice_worker is None or not self._voice_worker.isRunning():
             self._on_talk_toggled()
 
     def _refresh_screen_permission_badge(self) -> None:
@@ -1555,7 +1659,12 @@ class RivoMainWindow(QMainWindow):
             if not self._pending_approval and (
                 self._worker is None or not self._worker.isRunning()
             ):
-                self.hud.set_voice_state("idle", 'Say "Hey Rivo" or press Ctrl+Space to speak…')
+                idle_hint = (
+                    "Always-On Mic • Just speak anytime…"
+                    if self._always_on_voice
+                    else 'Say "Hey Rivo" or press Ctrl+Space to speak…'
+                )
+                self.hud.set_voice_state("idle", idle_hint)
 
     # --- Task Execution ---
 
@@ -2049,9 +2158,11 @@ class RivoMainWindow(QMainWindow):
         locale_changed = new_locale != self.recognizer.locale
         self.recognizer.locale = new_locale
         self._run_in_background = self.background_checkbox.isChecked()
+        self._always_on_voice = self.always_on_checkbox.isChecked()
+        self._background_wake_only = self.bg_wake_only_checkbox.isChecked()
         self._require_wake_prefix = self.wake_prefix_checkbox.isChecked()
         self.wake_daemon.require_prefix = self._require_wake_prefix
-        new_wake = self.wake_checkbox.isChecked()
+        new_wake = self.wake_checkbox.isChecked() or self._always_on_voice
         self.speaker.configure(
             enabled=self.tts_checkbox.isChecked(),
             voice=self.voice_combo.currentText(),
@@ -2060,6 +2171,8 @@ class RivoMainWindow(QMainWindow):
         self._prefs_store.save(
             {
                 "run_in_background": self._run_in_background,
+                "always_on_voice": self._always_on_voice,
+                "background_wake_only": self._background_wake_only,
                 "wake_word_enabled": new_wake,
                 "require_wake_prefix": self._require_wake_prefix,
                 "tts_enabled": self.speaker.enabled,
@@ -2071,11 +2184,15 @@ class RivoMainWindow(QMainWindow):
         )
         if self._tray_bg_action is not None:
             self._tray_bg_action.setChecked(self._run_in_background)
+        if self._tray_wake_action is not None:
+            self._tray_wake_action.setChecked(self._always_on_voice)
 
+        self.wake_daemon.set_mode("open" if self._always_on_voice else "wake")
         if new_wake != self._wake_enabled:
             self._set_wake_enabled(new_wake)
         elif new_wake and locale_changed and os.getenv("QT_QPA_PLATFORM") != "offscreen":
             self.wake_daemon.restart()
+        self._sync_wake_indicators()
 
         # Optional macOS LaunchAgent for starting silently in background at login
         want_login = self.login_checkbox.isChecked()
@@ -2151,6 +2268,9 @@ class RivoMainWindow(QMainWindow):
             event.ignore()
             self.hide()
             self.hud.hide()
+            if self._background_wake_only and self._wake_enabled:
+                self.wake_daemon.set_mode("wake")
+                self._sync_wake_indicators()
             if not self._bg_notice_shown:
                 self._bg_notice_shown = True
                 self._tray_icon.showMessage(

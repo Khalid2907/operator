@@ -5,9 +5,30 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from app.voice.fast_path import normalize_voice_transcript
 from app.voice.stt import MacOSSpeechRecognizer, parse_ndjson_event
+
+VoiceListenMode = Literal["open", "wake"]
+
+_NOISE_FILLERS: frozenset[str] = frozenset(
+    {
+        "uh", "um", "umm", "hm", "hmm", "mm", "mmm", "ah", "ahh", "oh", "eh", "huh",
+        "آه", "ام", "مم", "هم",
+    }
+)
+
+
+def is_trivial_noise(text: str) -> bool:
+    """Reject tiny ambient mic blips or single filler noises in always-on open-mic mode."""
+    cleaned = re.sub(r"[^\w\u0600-\u06ff\s]", "", (text or "").strip().lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or len(cleaned) < 2:
+        return True
+    if cleaned in _NOISE_FILLERS:
+        return True
+    return False
 
 DEFAULT_WAKE_PHRASES_CSV = (
     "hey rivo,ok rivo,okay rivo,yo rivo,hi rivo,rivo,"
@@ -89,14 +110,21 @@ class WakeWordDaemon:
         recognizer: MacOSSpeechRecognizer,
         *,
         on_wake: Callable[[WakeMatch], None],
+        on_utterance: Callable[[str], None] | None = None,
+        on_partial: Callable[[str], None] | None = None,
+        on_level: Callable[[float], None] | None = None,
         on_state: Callable[[str], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         echo_checker: Callable[[str], bool] | None = None,
         require_prefix: bool = False,
+        initial_mode: VoiceListenMode = "open",
         phrases_csv: str = DEFAULT_WAKE_PHRASES_CSV,
     ) -> None:
         self.recognizer = recognizer
         self._on_wake = on_wake
+        self._on_utterance = on_utterance
+        self._on_partial = on_partial
+        self._on_level = on_level
         self._on_state = on_state
         self._on_error = on_error
         self._echo_checker = echo_checker
@@ -106,9 +134,29 @@ class WakeWordDaemon:
         self._lock = threading.Lock()
         self._running = False
         self._paused = False
+        self._mode: VoiceListenMode = initial_mode
         self._paused_ack = threading.Event()
         self._proc: subprocess.Popen[str] | None = None
         self._thread: threading.Thread | None = None
+
+    @property
+    def mode(self) -> VoiceListenMode:
+        with self._lock:
+            return self._mode
+
+    def set_mode(self, mode: VoiceListenMode) -> None:
+        """Hot-switch between always-on open mic ('open') and 'Hey Rivo' wake-only ('wake') with zero restart."""
+        with self._lock:
+            if self._mode == mode:
+                return
+            self._mode = mode
+            proc = self._proc
+            running = self._running
+            paused = self._paused
+        if running and proc is not None:
+            self._send_cmd(proc, f"mode {mode}")
+            if not paused:
+                self._notify_state("live" if mode == "open" else "listening")
 
     @property
     def is_running(self) -> bool:
@@ -177,14 +225,15 @@ class WakeWordDaemon:
         self._notify_state("paused")
 
     def resume(self) -> None:
-        """Re-arm background 'Hey Rivo' listening after Talk or TTS completes."""
+        """Re-arm continuous voice listening after Talk or TTS completes."""
         with self._lock:
             if not self._running or not self._paused:
                 return
             self._paused = False
             proc = self._proc
+            cur_mode = self._mode
         self._send_cmd(proc, "resume")
-        self._notify_state("listening")
+        self._notify_state("live" if cur_mode == "open" else "listening")
 
     @staticmethod
     def _send_cmd(proc: subprocess.Popen[str] | None, cmd: str) -> None:
@@ -232,9 +281,10 @@ class WakeWordDaemon:
                 self._notify_error(f"Wake listener unavailable: {exc}")
                 break
 
+            cur_mode = self.mode
             cmd = [
                 str(binary),
-                "wake",
+                "live" if cur_mode == "open" else "wake",
                 "--locale",
                 self.recognizer.locale,
                 "--phrases",
@@ -272,9 +322,31 @@ class WakeWordDaemon:
                         continue
                     if ev.type == "wake_ready":
                         consecutive_failures = 0
-                        self._notify_state("paused" if self.is_paused else "listening")
+                        m_now = self.mode
+                        self._notify_state("paused" if self.is_paused else ("live" if m_now == "open" else "listening"))
                     elif ev.type == "wake_paused":
                         self._paused_ack.set()
+                    elif ev.type == "level":
+                        if not self.is_paused and self._on_level is not None:
+                            self._on_level(ev.rms)
+                    elif ev.type == "partial":
+                        if not self.is_paused and ev.text and self._on_partial is not None:
+                            self._on_partial(ev.text)
+                    elif ev.type == "utterance":
+                        if self.is_paused:
+                            continue
+                        if is_trivial_noise(ev.text):
+                            continue
+                        if self._echo_checker is not None and self._echo_checker(ev.text):
+                            continue
+                        # Strip optional leading "Hey Rivo" gracefully in open-mic mode too!
+                        wake_strip = extract_wake_command(ev.text, require_prefix=False)
+                        final_cmd = wake_strip.command if (wake_strip is not None and wake_strip.command) else ev.text
+                        if wake_strip is not None and not wake_strip.command:
+                            # User just said "Hey Rivo" while open mic was already active -> acknowledge cleanly
+                            self._on_wake(wake_strip)
+                        elif self._on_utterance is not None and not is_trivial_noise(final_cmd):
+                            self._on_utterance(final_cmd)
                     elif ev.type == "wake":
                         if self.is_paused:
                             continue

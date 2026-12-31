@@ -429,6 +429,7 @@ final class WakeController {
     private var tapInstalled = false
     private let lock = NSLock()
 
+    private var openMic: Bool
     private var paused = false
     private var stopping = false
     private var preRoll: [AVAudioPCMBuffer] = []
@@ -439,21 +440,25 @@ final class WakeController {
     private var activeSessionId: Int = 0
     private var sessionStartedAt = Date.distantPast
     private var lastVoiceAt = Date.distantPast
+    private var lastLevelEmit = Date.distantPast
     private var latestTranscript = ""
     private var wakeSpottedAt: Date? = nil
     private var cooldownUntil = Date.distantPast
     private var watchdog: DispatchSourceTimer?
 
-    private let voiceThreshold: Double = 0.015
+    private let voiceThreshold: Double = 0.012
+    private let openMicSilenceSeconds: Double = 1.05
+    private let openMicMaxUtteranceSeconds: Double = 22.0
     private let idleTeardownSeconds: Double = 3.2
     private let maxSessionSeconds: Double = 45.0
     private let wakeCommandPauseSeconds: Double = 0.75
     private let maxWakeCaptureSeconds: Double = 6.0
 
-    init(locale: Locale, phrases: [String], onDeviceOnly: Bool) {
+    init(locale: Locale, phrases: [String], onDeviceOnly: Bool, openMic: Bool = false) {
         self.locale = locale
         self.phrases = phrases.map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         self.onDeviceOnly = onDeviceOnly
+        self.openMic = openMic
     }
 
     private func containsWakePhrase(_ text: String) -> Bool {
@@ -475,10 +480,11 @@ final class WakeController {
         emit([
             "type": "wake_ready",
             "locale": locale.identifier,
-            "on_device": useOnDevice
+            "on_device": useOnDevice,
+            "mode": openMic ? "open" : "wake"
         ])
 
-        // Control commands on stdin: "pause", "resume", "stop"
+        // Control commands on stdin: "pause", "resume", "mode open", "mode wake", "stop"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             while let line = readLine(strippingNewline: true) {
                 let cmd = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -486,6 +492,10 @@ final class WakeController {
                     self?.setPaused(true)
                 } else if cmd == "resume" {
                     self?.setPaused(false)
+                } else if cmd == "mode open" {
+                    self?.setOpenMic(true)
+                } else if cmd == "mode wake" {
+                    self?.setOpenMic(false)
                 } else if cmd == "stop" || cmd == "quit" {
                     self?.shutdown()
                     return
@@ -529,6 +539,21 @@ final class WakeController {
             ])
             exit(1)
         }
+    }
+
+    private func setOpenMic(_ enabled: Bool) {
+        lock.lock()
+        if openMic == enabled {
+            lock.unlock()
+            return
+        }
+        openMic = enabled
+        let (req, task) = detachSessionLocked()
+        lock.unlock()
+
+        req?.endAudio()
+        task?.cancel()
+        emit(["type": "mode_changed", "mode": enabled ? "open" : "wake"])
     }
 
     private func setPaused(_ shouldPause: Bool) {
@@ -584,11 +609,16 @@ final class WakeController {
         }
 
         if let req = activeRequest {
+            let emitLevel = openMic && now.timeIntervalSince(lastLevelEmit) >= 0.09
+            if emitLevel { lastLevelEmit = now }
             if rms >= voiceThreshold {
                 lastVoiceAt = now
             }
             lock.unlock()
             req.append(buffer)
+            if emitLevel {
+                emit(["type": "level", "rms": round(min(1.0, rms * 5.0) * 1000.0) / 1000.0])
+            }
             return
         }
 
@@ -643,7 +673,9 @@ final class WakeController {
 
     private func handleRecognitionCallback(sessionId: Int, result: SFSpeechRecognitionResult?, error: Error?) {
         let now = Date()
-        var emitWakeText: String? = nil
+        var emitType: String? = nil
+        var emitText: String? = nil
+        var partialToEmit: String? = nil
         var toCancel: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = (nil, nil)
 
         lock.lock()
@@ -651,26 +683,42 @@ final class WakeController {
             lock.unlock()
             return
         }
+        let isOpen = openMic
         if let result {
             let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 latestTranscript = text
                 lastVoiceAt = now
-                if wakeSpottedAt == nil && containsWakePhrase(text) {
+                if !isOpen && wakeSpottedAt == nil && containsWakePhrase(text) {
                     wakeSpottedAt = now
+                }
+                if isOpen && !result.isFinal {
+                    partialToEmit = text
                 }
             }
             if result.isFinal {
-                if wakeSpottedAt != nil || containsWakePhrase(latestTranscript) {
-                    emitWakeText = latestTranscript
-                    cooldownUntil = now.addingTimeInterval(1.4)
+                if isOpen {
+                    if !latestTranscript.isEmpty {
+                        emitType = "utterance"
+                        emitText = latestTranscript
+                        cooldownUntil = now.addingTimeInterval(0.6)
+                    }
+                } else if wakeSpottedAt != nil || containsWakePhrase(latestTranscript) {
+                    emitType = "wake"
+                    emitText = latestTranscript
+                    cooldownUntil = now.addingTimeInterval(1.2)
                 }
                 toCancel = detachSessionLocked()
             }
         } else if error != nil {
-            if wakeSpottedAt != nil && !latestTranscript.isEmpty {
-                emitWakeText = latestTranscript
-                cooldownUntil = now.addingTimeInterval(1.4)
+            if isOpen && !latestTranscript.isEmpty {
+                emitType = "utterance"
+                emitText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(0.6)
+            } else if !isOpen && wakeSpottedAt != nil && !latestTranscript.isEmpty {
+                emitType = "wake"
+                emitText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(1.2)
             }
             toCancel = detachSessionLocked()
         }
@@ -678,14 +726,18 @@ final class WakeController {
 
         toCancel.0?.endAudio()
         toCancel.1?.cancel()
-        if let text = emitWakeText, !text.isEmpty {
-            emit(["type": "wake", "text": text])
+        if let partial = partialToEmit {
+            emit(["type": "partial", "text": partial])
+        }
+        if let kind = emitType, let text = emitText, !text.isEmpty {
+            emit(["type": kind, "text": text])
         }
     }
 
     private func tickWatchdog() {
         let now = Date()
-        var emitWakeText: String? = nil
+        var emitType: String? = nil
+        var emitText: String? = nil
         var toCancel: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = (nil, nil)
 
         lock.lock()
@@ -693,15 +745,26 @@ final class WakeController {
             lock.unlock()
             return
         }
+        let isOpen = openMic
         let idleFor = now.timeIntervalSince(lastVoiceAt)
         let sessionAge = now.timeIntervalSince(sessionStartedAt)
 
-        if let spotted = wakeSpottedAt {
+        if isOpen {
+            if !latestTranscript.isEmpty && (idleFor >= openMicSilenceSeconds || sessionAge >= openMicMaxUtteranceSeconds) {
+                emitType = "utterance"
+                emitText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(0.6)
+                toCancel = detachSessionLocked()
+            } else if latestTranscript.isEmpty && (idleFor >= idleTeardownSeconds || sessionAge >= maxSessionSeconds) {
+                toCancel = detachSessionLocked()
+            }
+        } else if let spotted = wakeSpottedAt {
             let sinceWake = now.timeIntervalSince(spotted)
             // Wait briefly after the wake word to capture one-shot commands like "Hey Rivo open Calculator"
             if idleFor >= wakeCommandPauseSeconds || sinceWake >= maxWakeCaptureSeconds {
-                emitWakeText = latestTranscript
-                cooldownUntil = now.addingTimeInterval(1.4)
+                emitType = "wake"
+                emitText = latestTranscript
+                cooldownUntil = now.addingTimeInterval(1.2)
                 toCancel = detachSessionLocked()
             }
         } else if idleFor >= idleTeardownSeconds || sessionAge >= maxSessionSeconds {
@@ -712,8 +775,8 @@ final class WakeController {
 
         toCancel.0?.endAudio()
         toCancel.1?.cancel()
-        if let text = emitWakeText, !text.isEmpty {
-            emit(["type": "wake", "text": text])
+        if let kind = emitType, let text = emitText, !text.isEmpty {
+            emit(["type": kind, "text": text])
         }
     }
 
@@ -764,18 +827,20 @@ if command == "status" {
         onDeviceOnly: onDeviceOnly
     )
     controller.run()
-} else if command == "wake" {
+} else if command == "wake" || command == "live" {
     let defaultPhrases = "hey rivo,ok rivo,okay rivo,rivo,hey revo,revo,hey reevo,reevo,rivoo,hey ribo,hey vivo,hey river,يا ريفو,ريفو"
     let rawPhrases = parseFlag(args, "--phrases", defaultValue: defaultPhrases)
     let phrases = rawPhrases.split(separator: ",").map(String.init)
     let onDeviceOnly = args.contains("--on-device-only")
+    let openMic = (command == "live") || args.contains("--open-mic")
     let controller = WakeController(
         locale: locale,
         phrases: phrases,
-        onDeviceOnly: onDeviceOnly
+        onDeviceOnly: onDeviceOnly,
+        openMic: openMic
     )
     controller.run()
 } else {
-    emit(["type": "error", "code": "unknown_command", "message": "Usage: rivo-speech [status|listen|wake]"])
+    emit(["type": "error", "code": "unknown_command", "message": "Usage: rivo-speech [status|listen|wake|live]"])
     exit(2)
 }
