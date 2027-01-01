@@ -181,6 +181,39 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
             "list_directory",
         ],
     },
+    "email": {
+        "triggers": {
+            "email", "emails", "gmail", "mail", "inbox", "thread", "threads",
+            "draft", "drafts", "reply", "respond", "response", "client", "sent",
+            "unanswered", "subject", "recipient", "cc", "bcc", "outreach",
+            "ايميل", "اميل", "بريد", "الوارد", "مسوده", "رد", "عميل",
+        },
+        "tools": [
+            "gmail_status",
+            "gmail_search_threads",
+            "gmail_read_thread",
+            "gmail_create_reply_draft",
+            "gmail_create_draft",
+            "gmail_update_draft",
+            "gmail_send_draft",
+            "gmail_list_drafts",
+            "gmail_connect",
+            "gmail_disconnect",
+        ],
+    },
+    "calendar": {
+        "triggers": {
+            "calendar", "schedule", "meeting", "meetings", "event", "events",
+            "appointment", "invite", "invitation", "agenda",
+            "تقويم", "اجتماع", "موعد", "مواعيد",
+        },
+        "tools": [
+            "calendar_status",
+            "calendar_list_events",
+            "calendar_create_event",
+            "gmail_connect",
+        ],
+    },
 }
 
 _FALLBACK_CORE = [
@@ -198,6 +231,8 @@ _PLANNER_DOMAIN_MAP: dict[str, list[str]] = {
     "browser": ["web_research"],
     "desktop": ["desktop_screen", "desktop_utilities"],
     "memory": ["memory"],
+    "email": ["email"],
+    "calendar": ["calendar"],
 }
 
 _APP_TOKENS_CACHE: set[str] | None = None
@@ -296,6 +331,23 @@ class ToolRouter:
 
         if (tokens & desktop_action_words) and not has_explicit_url:
             merged_scores.pop("web_research", None)
+
+        # Strong email/calendar boost so email tasks prefer official Gmail/Calendar APIs
+        # over clicking Mail.app on screen.
+        email_intent_words = {
+            "email", "emails", "gmail", "inbox", "thread", "draft", "drafts",
+            "unanswered", "outreach", "ايميل", "بريد", "الوارد", "مسوده",
+        }
+        email_hits = len(tokens & email_intent_words)
+        if email_hits > 0:
+            merged_scores["email"] = merged_scores.get("email", 0) + (email_hits * 3)
+            if not explicit_app_launch and not (tokens & desktop_action_words):
+                merged_scores.pop("desktop_screen", None)
+
+        cal_intent_words = {"calendar", "meeting", "meetings", "appointment", "invite", "invitation", "تقويم", "اجتماع", "موعد"}
+        cal_hits = len(tokens & cal_intent_words)
+        if cal_hits > 0:
+            merged_scores["calendar"] = merged_scores.get("calendar", 0) + (cal_hits * 3)
 
         # When clear filesystem intent dominates without explicit GUI/desktop words,
         # suppress desktop_screen so local 4B models never try to click Finder for file tasks.

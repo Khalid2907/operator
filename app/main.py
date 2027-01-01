@@ -20,6 +20,10 @@ from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.fs.scope import FileScope
 from app.fs.transactions import TransactionStore
+from app.integrations.calendar import CalendarService
+from app.integrations.credentials import IntegrationCredentialStore
+from app.integrations.gmail import GmailService
+from app.integrations.google_oauth import GoogleOAuthClient, GoogleOAuthConfig
 from app.llm.ollama_client import OllamaClient
 from app.llm.prompts import ORCHESTRATOR_SYSTEM_PROMPT
 from app.llm.router import ModelRouter
@@ -34,6 +38,7 @@ from app.tools.browser import register_browser_tools
 from app.tools.computer import register_computer_tools
 from app.tools.desktop import register_desktop_tools
 from app.tools.filesystem import register_filesystem_tools
+from app.tools.integrations import register_integration_tools
 from app.tools.registry import ToolRegistry, ToolSpec
 from app.tools.router import ToolRouter
 
@@ -140,6 +145,17 @@ def build_runtime(
     register_personal_voice_tools(registry, personal_voice)
     register_rag_tools(registry, kb, resolved_workspace)
 
+    google_store = IntegrationCredentialStore.for_vault(vault.root, "google")
+    google_oauth = GoogleOAuthClient(GoogleOAuthConfig.from_env(), google_store)
+    gmail_svc = GmailService(google_oauth)
+    calendar_svc = CalendarService(google_oauth)
+    integrations = register_integration_tools(
+        registry,
+        oauth=google_oauth,
+        gmail=gmail_svc,
+        calendar=calendar_svc,
+    )
+
     repo_root = Path(__file__).resolve().parents[1]
     skills = SkillRegistry(
         search_dirs=[
@@ -212,6 +228,10 @@ def build_runtime(
         "session_state": session_state,
         "handoff": handoff,
         "navigation": navigation,
+        "oauth": google_oauth,
+        "gmail": gmail_svc,
+        "calendar": calendar_svc,
+        "integrations": integrations,
         "tool_router": tool_router,
         "conversation": conversation,
         "registry": registry,

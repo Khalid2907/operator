@@ -14,6 +14,10 @@ EXTERNAL_SOURCE_TOOLS: frozenset[str] = frozenset(
         "inspect_accessibility_tree",
         "find_ui_element",
         "analyze_screen",
+        "gmail_search_threads",
+        "gmail_read_thread",
+        "gmail_list_drafts",
+        "calendar_list_events",
     }
 )
 
@@ -27,6 +31,9 @@ WEB_TAINT_SOURCE_TOOLS: frozenset[str] = frozenset(
         "browser_navigate",
         "browser_search",
         "browser_read_page",
+        "gmail_search_threads",
+        "gmail_read_thread",
+        "calendar_list_events",
     }
 )
 

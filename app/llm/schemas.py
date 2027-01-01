@@ -2,7 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-ToolName = Literal["filesystem", "browser", "desktop", "memory", "none"]
+ToolName = Literal["filesystem", "browser", "desktop", "memory", "email", "calendar", "none"]
 StepStatus = Literal["pending", "in_progress", "verified", "completed", "failed", "skipped"]
 
 

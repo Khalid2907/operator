@@ -57,6 +57,10 @@ _NAME_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "send_notification": (),
     "capture_screen": ("screen_read",),
     "analyze_screen": ("screen_read",),
+    "gmail_send_draft": ("external_send",),
+    "gmail_send_email": ("external_send",),
+    "gmail_disconnect": ("credential_access",),
+    "calendar_create_event": ("external_submit",),
 }
 
 # Tools whose approval preview should be generated even if spec does not provide one.
@@ -80,7 +84,6 @@ _PREVIEW_TOOLS: frozenset[str] = frozenset(
         "copy_file",
         "execute_directory_organization",
         "rollback_organization",
-        "execute_command_line",
         "open_application",
         "focus_window",
         "open_browser_tab",
@@ -88,7 +91,10 @@ _PREVIEW_TOOLS: frozenset[str] = frozenset(
         "set_clipboard",
         "gmail_send_email",
         "gmail_create_draft",
+        "gmail_create_reply_draft",
+        "gmail_update_draft",
         "gmail_send_draft",
+        "gmail_disconnect",
         "calendar_create_event",
         "browser_upload_file",
         "browser_download_file",
@@ -130,6 +136,12 @@ _READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "scan_wifi_networks",
         "plan_directory_organization",
         "set_navigation_mode",
+        "gmail_status",
+        "gmail_search_threads",
+        "gmail_read_thread",
+        "gmail_list_drafts",
+        "calendar_status",
+        "calendar_list_events",
     }
 )
 
@@ -192,7 +204,13 @@ def build_preview(
     redactor = get_default_redactor()
     preview: dict[str, Any] = {}
 
-    if tool_name in {"gmail_send_email", "gmail_create_draft", "gmail_send_draft"}:
+    if tool_name in {
+        "gmail_send_email",
+        "gmail_create_draft",
+        "gmail_create_reply_draft",
+        "gmail_update_draft",
+        "gmail_send_draft",
+    }:
         preview["action"] = tool_name.replace("_", " ")
         for key in ("to", "cc", "bcc", "subject", "thread_id", "draft_id"):
             if args.get(key):
