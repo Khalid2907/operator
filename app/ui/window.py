@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -50,7 +50,6 @@ from app.ui.settings_view import SettingsView
 from app.ui.sidebar import CollapsibleSidebar
 from app.ui.tasks_view import TasksView
 from app.ui.theme import (
-    MARK_SVG,
     RIVO_STYLESHEET,
     RivoTokens,
     build_stylesheet,
@@ -58,7 +57,7 @@ from app.ui.theme import (
     get_palette,
     load_app_icon,
     make_glyph_icon,
-    render_svg_pixmap,
+    render_brand_mark,
 )
 from app.ui.voice_hud import FloatingVoiceHUD
 from app.voice.addressing import (
@@ -480,61 +479,74 @@ class RivoMainWindow(QMainWindow):
         main_lay.setContentsMargins(0, 0, 0, 0)
         main_lay.setSpacing(0)
 
-        # Calm Top Header Bar
+        # Calm Minimal Top Header Bar (48px height, uniform 8px spacing)
         top_bar = QFrame()
         top_bar.setObjectName("topHeaderBar")
+        top_bar.setFixedHeight(48)
         top_row = QHBoxLayout(top_bar)
-        top_row.setContentsMargins(20, 10, 20, 10)
-        top_row.setSpacing(10)
+        top_row.setContentsMargins(16, 0, 16, 0)
+        top_row.setSpacing(8)
 
-        t_col = QVBoxLayout()
-        t_col.setSpacing(1)
         self.page_title_lbl = QLabel("Workspace")
-        self.page_title_lbl.setStyleSheet("font-size: 15px; font-weight: 700;")
-        self.status_label = QLabel(f"Ready · {self._rt['model']}")
-        self.status_label.setStyleSheet(f"font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY};")
-        t_col.addWidget(self.page_title_lbl)
-        t_col.addWidget(self.status_label)
+        self.page_title_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
+        self.status_label = QLabel("Ready")
+        self.status_label.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_MUTED};")
 
         self.quick_model_combo = QComboBox()
+        self.quick_model_combo.setObjectName("headerCombo")
+        self.quick_model_combo.setFixedHeight(30)
+        self.quick_model_combo.setMinimumWidth(128)
         self.quick_model_combo.addItems(["qwen3.5:4b", "rivo-personal:latest", "qwen3.5:9b", "qwen3.5:2b"])
         self.quick_model_combo.setCurrentText(str(self._rt["model"]))
         self.quick_model_combo.setToolTip("Switch active local Ollama model")
         self.quick_model_combo.currentTextChanged.connect(self._on_quick_model_changed)
 
-        self.perms_btn = QPushButton("Screen: Checking")
-        self.perms_btn.setObjectName("secondaryBtn")
-        self.perms_btn.setToolTip("Check or grant macOS Accessibility & Screen Recording permissions")
-        self.perms_btn.clicked.connect(self._on_grant_screen_permissions)
-
-        self.activity_toggle_btn = QPushButton("Activity")
-        self.activity_toggle_btn.setObjectName("secondaryBtn")
-        self.activity_toggle_btn.setToolTip("Toggle live Activity Panel (Cmd+Shift+A)")
-        self.activity_toggle_btn.clicked.connect(self._toggle_activity_panel)
-
-        self.hud_btn = QPushButton("Voice HUD")
-        self.hud_btn.setObjectName("ghostBtn")
-        self.hud_btn.clicked.connect(self._toggle_hud)
-
-        self.mode_btn = QPushButton("Mode: Background")
-        self.mode_btn.setObjectName("secondaryBtn")
-        self.mode_btn.setToolTip("Cycle navigation mode: Dry-run / Background / Drive / Guide")
+        self.mode_btn = QPushButton("Background")
+        self.mode_btn.setObjectName("ghostBtn")
+        self.mode_btn.setFixedHeight(30)
+        self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_btn.setToolTip("Navigation mode: Dry-run / Background / Drive / Guide (click to cycle)")
         self.mode_btn.clicked.connect(self._cycle_navigation_mode)
         self._mode_order = ("background", "drive", "guide", "dry-run")
 
-        top_row.addLayout(t_col)
+        self.perms_btn = QPushButton("Permissions")
+        self.perms_btn.setObjectName("ghostBtn")
+        self.perms_btn.setFixedHeight(30)
+        self.perms_btn.setVisible(False)
+        self.perms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.perms_btn.setToolTip("Grant missing macOS Accessibility or Screen Recording permissions")
+        self.perms_btn.clicked.connect(self._on_grant_screen_permissions)
+
+        self.hud_btn = QPushButton("")
+        self.hud_btn.setObjectName("iconBtn")
+        self.hud_btn.setFixedSize(30, 30)
+        self.hud_btn.setIconSize(QSize(15, 15))
+        self.hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_btn.setToolTip("Toggle floating voice control")
+        self.hud_btn.clicked.connect(self._toggle_hud)
+
+        self.activity_toggle_btn = QPushButton("")
+        self.activity_toggle_btn.setObjectName("iconBtn")
+        self.activity_toggle_btn.setFixedSize(30, 30)
+        self.activity_toggle_btn.setIconSize(QSize(15, 15))
+        self.activity_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.activity_toggle_btn.setToolTip("Toggle live Activity Panel (Cmd+Shift+A)")
+        self.activity_toggle_btn.clicked.connect(self._toggle_activity_panel)
+
+        top_row.addWidget(self.page_title_lbl)
+        top_row.addWidget(self.status_label)
         top_row.addStretch()
         top_row.addWidget(self.quick_model_combo)
-        top_row.addWidget(self.perms_btn)
-        top_row.addWidget(self.activity_toggle_btn)
-        top_row.addWidget(self.hud_btn)
         top_row.addWidget(self.mode_btn)
+        top_row.addWidget(self.perms_btn)
+        top_row.addWidget(self.hud_btn)
+        top_row.addWidget(self.activity_toggle_btn)
         main_lay.addWidget(top_bar)
 
-        # Stacked Pages: 0=Workspace, 1=Tasks, 2=Computer Activity, 3=Files, 4=Settings (also Memory via sub-section 4)
+        # Stacked Pages: 0=Workspace, 1=Tasks, 2=Computer, 3=Files, 4=Settings/Memory, 5=Integrations
         page_wrap = QWidget()
         pw_lay = QVBoxLayout(page_wrap)
-        pw_lay.setContentsMargins(18, 12, 18, 14)
+        pw_lay.setContentsMargins(16, 16, 16, 16)
         pw_lay.setSpacing(0)
 
         self.pages = QStackedWidget()
@@ -581,16 +593,16 @@ class RivoMainWindow(QMainWindow):
         outer.setSpacing(0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(12)
 
         # Left/Center: Conversation + Voice Strip + Inline Approval + Composer
         center = QWidget()
         cl = QVBoxLayout(center)
-        cl.setContentsMargins(0, 0, 10, 0)
-        cl.setSpacing(10)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(12)
 
-        # Integrated 8-state Voice Strip
-        self.voice_bar = VoiceActivityBar()
+        # Minimal Voice Strip
+        self.voice_bar = VoiceActivityBar(theme=self._theme_mode)
         self.voice_bar.mute_clicked.connect(self._on_mute_toggled)
         self.voice_bar.stop_speaking_clicked.connect(self._on_stop_speaking)
         self.voice_bar.cancel_task_clicked.connect(self._on_cancel_task_requested)
@@ -612,51 +624,43 @@ class RivoMainWindow(QMainWindow):
         self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chat_container = QWidget()
         self.chat_layout = QVBoxLayout(self.chat_container)
-        self.chat_layout.setContentsMargins(16, 10, 16, 16)
+        self.chat_layout.setContentsMargins(12, 8, 12, 12)
         self.chat_layout.setSpacing(12)
 
-        # Calm Empty / Welcome Hero (disappears as soon as messages arrive)
+        # Calm Minimal Welcome Hero (disappears as soon as messages arrive)
         self.welcome_hero = QWidget()
         wh = QVBoxLayout(self.welcome_hero)
-        wh.setContentsMargins(20, 48, 20, 24)
-        wh.setSpacing(12)
+        wh.setContentsMargins(24, 64, 24, 24)
+        wh.setSpacing(16)
         wh.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        hero_mark = QLabel()
-        hero_mark.setFixedSize(44, 44)
-        hero_mark.setPixmap(render_svg_pixmap(MARK_SVG, 44))
-        wh.addWidget(hero_mark, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.hero_mark = QLabel()
+        self.hero_mark.setFixedSize(36, 36)
+        self.hero_mark.setPixmap(render_brand_mark(36, theme=self._theme_mode))
+        wh.addWidget(self.hero_mark, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        h1 = QLabel("What should Rivo handle?")
+        h1 = QLabel("How can I help?")
         h1.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        h1.setStyleSheet("font-size: 21px; font-weight: 700; letter-spacing: -0.3px;")
+        h1.setStyleSheet("font-size: 20px; font-weight: 600; letter-spacing: -0.3px;")
         wh.addWidget(h1)
 
-        hsub = QLabel(
-            "Speak naturally or type an objective — Rivo plans, acts on your Mac, and verifies every result."
-        )
-        hsub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hsub.setWordWrap(True)
-        hsub.setStyleSheet(f"font-size: 13px; color: {RivoTokens.TEXT_SECONDARY};")
-        wh.addWidget(hsub)
-
         chips_grid = QGridLayout()
+        chips_grid.setContentsMargins(0, 4, 0, 0)
         chips_grid.setSpacing(8)
         chips_data = (
-            ("Organize Downloads (Dry Run)", "Organize my Downloads folder (dry run only)"),
+            ("Organize Downloads", "Organize my Downloads folder (dry run only)"),
             ("Inspect active window", "What app and window are currently open on my screen?"),
-            ("Find duplicate files", "Find duplicate files in Downloads"),
-            ("Check screen readiness", "check now"),
+            ("Find duplicates", "Find duplicate files in Downloads"),
+            ("System readiness", "check now"),
         )
         for idx, (label, prompt) in enumerate(chips_data):
             chip = QPushButton(label)
             chip.setObjectName("chipBtn")
-            chip.setMinimumHeight(34)
-            chip.setMinimumWidth(215)
+            chip.setFixedHeight(36)
+            chip.setFixedWidth(200)
             chip.setCursor(Qt.CursorShape.PointingHandCursor)
             chip.clicked.connect(lambda _c=False, p=prompt: self._run_quick_prompt(p))
             chips_grid.addWidget(chip, idx // 2, idx % 2)
-        wh.addSpacing(8)
         wh.addLayout(chips_grid)
 
         self.chat_layout.addWidget(self.welcome_hero)
@@ -668,69 +672,102 @@ class RivoMainWindow(QMainWindow):
         self.attach_strip = QWidget()
         self.attach_strip.setVisible(False)
         self.attach_strip_lay = QHBoxLayout(self.attach_strip)
-        self.attach_strip_lay.setContentsMargins(6, 0, 6, 0)
-        self.attach_strip_lay.setSpacing(6)
+        self.attach_strip_lay.setContentsMargins(4, 0, 4, 0)
+        self.attach_strip_lay.setSpacing(8)
         cl.addWidget(self.attach_strip)
 
-        # Unified Pill Composer Dock
+        # Unified Minimal Composer Dock (equal 8px padding & gaps, icon-first controls)
         composer = QFrame()
         composer.setObjectName("composerDock")
         crow = QHBoxLayout(composer)
-        crow.setContentsMargins(10, 7, 10, 7)
-        crow.setSpacing(7)
+        crow.setContentsMargins(8, 8, 8, 8)
+        crow.setSpacing(8)
 
         self.attach_btn = QPushButton("")
-        self.attach_btn.setObjectName("ghostBtn")
+        self.attach_btn.setObjectName("iconBtn")
         self.attach_btn.setFixedSize(32, 32)
-        self.attach_btn.setToolTip("Attach a local file or image path to your message")
+        self.attach_btn.setIconSize(QSize(15, 15))
+        self.attach_btn.setToolTip("Attach a local file or image")
         self.attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.attach_btn.clicked.connect(self._on_attach_file)
 
-        self.talk_btn = QPushButton("Talk")
+        self.prompt_input = QLineEdit()
+        self.prompt_input.setObjectName("composerInput")
+        self.prompt_input.setPlaceholderText("Message Rivo…")
+        self.prompt_input.returnPressed.connect(self._on_send_clicked)
+
+        self._talk_listening = False
+        self.talk_btn = QPushButton("")
         self.talk_btn.setObjectName("talkMainBtn")
-        self.talk_btn.setToolTip("Start/stop voice input (Ctrl+Space)")
+        self.talk_btn.setFixedSize(32, 32)
+        self.talk_btn.setIconSize(QSize(15, 15))
+        self.talk_btn.setToolTip("Voice input (Ctrl+Space)")
         self.talk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.talk_btn.clicked.connect(self._on_talk_toggled)
 
-        self.prompt_input = QLineEdit()
-        self.prompt_input.setObjectName("composerInput")
-        self.prompt_input.setPlaceholderText("Ask Rivo to organize files, control apps, browse, or answer anything…")
-        self.prompt_input.returnPressed.connect(self._on_send_clicked)
-
         self.pause_btn = QPushButton("Pause")
         self.pause_btn.setObjectName("secondaryBtn")
+        self.pause_btn.setFixedHeight(30)
         self.pause_btn.setVisible(False)
         self.pause_btn.clicked.connect(self._on_pause_resume_toggled)
 
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("dangerBtn")
+        self.stop_btn.setFixedHeight(30)
         self.stop_btn.setVisible(False)
         self.stop_btn.clicked.connect(self._on_cancel_task_requested)
 
-        self.send_btn = QPushButton("Send")
+        self.send_btn = QPushButton("")
         self.send_btn.setObjectName("sendMainBtn")
+        self.send_btn.setFixedSize(32, 32)
+        self.send_btn.setIconSize(QSize(15, 15))
+        self.send_btn.setToolTip("Send (Enter)")
         self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_btn.clicked.connect(self._on_send_clicked)
 
         crow.addWidget(self.attach_btn)
-        crow.addWidget(self.talk_btn)
         crow.addWidget(self.prompt_input, stretch=1)
+        crow.addWidget(self.talk_btn)
         crow.addWidget(self.pause_btn)
         crow.addWidget(self.stop_btn)
         crow.addWidget(self.send_btn)
         cl.addWidget(composer)
 
-        # Right: Expandable Activity Panel
+        # Right: Expandable Activity Panel (hidden until toggled or a task runs)
         self.activity_panel = ActivityPanel(theme=self._theme_mode)
         self.activity_panel.close_requested.connect(self._toggle_activity_panel)
+        self.activity_panel.setVisible(False)
 
         splitter.addWidget(center)
         splitter.addWidget(self.activity_panel)
-        splitter.setSizes([720, 340])
+        splitter.setSizes([760, 320])
         outer.addWidget(splitter)
         return view
 
     # --- Theme, Motion & Navigation ---
+
+    def _set_talk_btn_listening(self, listening: bool) -> None:
+        self._talk_listening = bool(listening)
+        p = get_palette(self._theme_mode)
+        self.talk_btn.setProperty("listening", self._talk_listening)
+        self.talk_btn.setIcon(
+            make_glyph_icon("mic", p.accent_bright if self._talk_listening else p.text_secondary, 15)
+        )
+        self.talk_btn.setToolTip(
+            "Stop voice input (Ctrl+Space)" if self._talk_listening else "Voice input (Ctrl+Space)"
+        )
+        self.talk_btn.style().unpolish(self.talk_btn)
+        self.talk_btn.style().polish(self.talk_btn)
+
+    def _sync_activity_toggle_state(self) -> None:
+        p = get_palette(self._theme_mode)
+        visible = self.activity_panel.isVisible()
+        self.activity_toggle_btn.setProperty("active", visible)
+        self.activity_toggle_btn.setIcon(
+            make_glyph_icon("activity", p.accent if visible else p.text_secondary, 15)
+        )
+        self.activity_toggle_btn.style().unpolish(self.activity_toggle_btn)
+        self.activity_toggle_btn.style().polish(self.activity_toggle_btn)
 
     def _apply_theme(self, mode: str) -> None:
         self._theme_mode = "light" if str(mode).lower() == "light" else "dark"
@@ -738,10 +775,18 @@ class RivoMainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.setStyleSheet(build_stylesheet(self._theme_mode))
         p = get_palette(self._theme_mode)
+        self.status_label.setStyleSheet(f"font-size: 12px; color: {p.text_muted};")
+        self.hero_mark.setPixmap(render_brand_mark(36, theme=self._theme_mode))
         self.sidebar.apply_theme(self._theme_mode)
         self.activity_panel.apply_theme(self._theme_mode)
+        self.voice_bar.apply_theme(self._theme_mode)
+        if hasattr(self, "hud"):
+            self.hud.apply_theme(self._theme_mode)
         self.attach_btn.setIcon(make_glyph_icon("paperclip", p.text_secondary, 15))
-        self.activity_toggle_btn.setIcon(make_glyph_icon("activity", p.text_secondary, 14))
+        self.hud_btn.setIcon(make_glyph_icon("wave", p.text_secondary, 15))
+        self.send_btn.setIcon(make_glyph_icon("send", p.bg_canvas, 15))
+        self._set_talk_btn_listening(self._talk_listening)
+        self._sync_activity_toggle_state()
         for msg in self._message_widgets:
             msg.set_content(msg._raw_content, theme=self._theme_mode)
         self._refresh_screen_permission_badge()
@@ -757,10 +802,10 @@ class RivoMainWindow(QMainWindow):
         self.sidebar.set_active_nav(nav_index)
         titles = (
             "Workspace",
-            "Tasks & Workflows",
-            "Computer Activity",
-            "Files & Organization",
-            "Memory & Personal Voice",
+            "Tasks",
+            "Computer",
+            "Files",
+            "Memory",
             "Settings",
             "Integrations",
         )
@@ -794,9 +839,8 @@ class RivoMainWindow(QMainWindow):
         self.settings_view.open_section(2)
 
     def _toggle_activity_panel(self) -> None:
-        visible = not self.activity_panel.isVisible()
-        self.activity_panel.setVisible(visible)
-        self.activity_toggle_btn.setText("Activity" if visible else "Activity (Hidden)")
+        self.activity_panel.setVisible(not self.activity_panel.isVisible())
+        self._sync_activity_toggle_state()
 
     # --- Persistent Conversations ---
 
@@ -1004,12 +1048,14 @@ class RivoMainWindow(QMainWindow):
         # Prepare live UI state
         self._active_assistant_msg = self._append_message_widget("assistant", "")
         self.activity_panel.begin_task(display_goal)
+        self.activity_panel.setVisible(True)
+        self._sync_activity_toggle_state()
         self.tasks_view.set_active_task_state(status="running", goal=display_goal, step_text="Understanding request…")
         self.send_btn.setEnabled(False)
         self.pause_btn.setText("Pause")
         self.pause_btn.setVisible(True)
         self.stop_btn.setVisible(True)
-        self.status_label.setText(f"Working · {self._rt['model']}")
+        self.status_label.setText("Working…")
         self._set_voice_visual_state("understanding", display_goal)
 
         self._worker = AgentWorker(self._rt["agent"], goal_for_agent)
@@ -1099,7 +1145,8 @@ class RivoMainWindow(QMainWindow):
                 "guide": "guide",
             }
             self.overlay.set_navigation_mode(nav_map.get(raw_mode, "background"))
-            self.status_label.setText(f"Mode: {raw_mode} · {self._rt['model']}")
+            mode_labels = {"dry-run": "Dry-run", "background": "Background", "drive": "Drive", "guide": "Guide"}
+            self.mode_btn.setText(mode_labels.get(raw_mode, raw_mode.title()))
 
     def _on_agent_finished(self, answer: str) -> None:
         if self._active_assistant_msg is None:
@@ -1122,7 +1169,7 @@ class RivoMainWindow(QMainWindow):
         self.stop_btn.setVisible(False)
         self.activity_panel.set_status("completed", "Completed")
         self.tasks_view.set_active_task_state(status="completed", step_text="Completed")
-        self.status_label.setText(f"Ready · {self._rt['model']}")
+        self.status_label.setText("Ready")
         self._scroll_chat_to_bottom()
         self.tasks_view.refresh()
 
@@ -1159,7 +1206,7 @@ class RivoMainWindow(QMainWindow):
         self.stop_btn.setVisible(False)
         self.activity_panel.set_status("failed", "Failed")
         self.tasks_view.set_active_task_state(status="failed", step_text=error[:120])
-        self.status_label.setText(f"Error · {self._rt['model']}")
+        self.status_label.setText("Error")
         self._set_voice_visual_state("error", error)
         self.tasks_view.refresh()
         self._maybe_resume_wake_daemon()
@@ -1269,7 +1316,7 @@ class RivoMainWindow(QMainWindow):
             self.hud.set_voice_state(state, subtitle)
 
     def _init_hud(self) -> None:
-        self.hud = FloatingVoiceHUD()
+        self.hud = FloatingVoiceHUD(theme=self._theme_mode)
         self.hud.set_reduced_motion(self._reduced_motion)
         self.hud.talk_toggled.connect(self._on_talk_toggled)
         self.hud.stop_requested.connect(self._on_interrupt)
@@ -1617,8 +1664,8 @@ class RivoMainWindow(QMainWindow):
         self.voice_fsm.force_claim_mic("push_to_talk")
         self.voice_fsm.transition("listening", "Push-to-Talk active")
         play_sound_cue("start")
-        self.talk_btn.setText("Stop Mic")
-        self._set_voice_visual_state("listening", "Listening… speak naturally (pause freely between phrases)")
+        self._set_talk_btn_listening(True)
+        self._set_voice_visual_state("listening", "Listening…")
         self._voice_worker = VoiceListenerWorker(
             self.recognizer,
             hands_free=self._auto_send_voice,
@@ -1635,7 +1682,7 @@ class RivoMainWindow(QMainWindow):
         self._maybe_resume_wake_daemon()
 
     def _on_voice_final(self, transcript: str) -> None:
-        self.talk_btn.setText("Talk")
+        self._set_talk_btn_listening(False)
         self.voice_fsm.release_mic("push_to_talk")
         if self._mic_disabled_by_user:
             return
@@ -1652,7 +1699,7 @@ class RivoMainWindow(QMainWindow):
         self._maybe_resume_wake_daemon()
 
     def _on_voice_error(self, msg: str) -> None:
-        self.talk_btn.setText("Talk")
+        self._set_talk_btn_listening(False)
         self.voice_fsm.release_mic("push_to_talk")
         if self._mic_disabled_by_user:
             self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
@@ -1667,7 +1714,7 @@ class RivoMainWindow(QMainWindow):
     def _on_stop_listening_clicked(self) -> None:
         """Hard-disable voice input until the user explicitly presses Talk."""
         self._mic_disabled_by_user = True
-        self.talk_btn.setText("Talk")
+        self._set_talk_btn_listening(False)
         if self._voice_worker is not None and self._voice_worker.isRunning():
             self._voice_worker.cancel_immediately()
         if self._wake_enabled:
@@ -1736,8 +1783,7 @@ class RivoMainWindow(QMainWindow):
             nxt = "background"
         change = handoff.set_navigation_mode(nxt, reason="switched from the menu bar")
         label = {"dry-run": "Dry-run", "background": "Background", "drive": "Drive", "guide": "Guide"}[nxt]
-        self.mode_btn.setText(f"Mode: {label}")
-        self.status_label.setText(f"Mode: {label} · {self._rt['model']}")
+        self.mode_btn.setText(label)
         if change is not None:
             self.overlay.set_navigation_mode(nxt)
             play_sound_cue("click")
@@ -1782,14 +1828,14 @@ class RivoMainWindow(QMainWindow):
         self.activity_panel.set_status("cancelled", "Cancelled")
         self.tasks_view.set_active_task_state(status="cancelled", step_text="Cancelled (checkpoint saved)")
         self._set_voice_visual_state("interrupted", "Task cancelled")
-        self.status_label.setText(f"Ready · {self._rt['model']}")
+        self.status_label.setText("Ready")
         self.tasks_view.refresh()
 
     def _on_interrupt(self) -> None:
         self.speaker.stop()
         if self._voice_worker is not None and self._voice_worker.isRunning():
             self._voice_worker.cancel_immediately()
-            self.talk_btn.setText("Talk")
+            self._set_talk_btn_listening(False)
             self._set_voice_visual_state("interrupted", "Listening cancelled")
             self._maybe_resume_wake_daemon()
             return
@@ -1811,7 +1857,7 @@ class RivoMainWindow(QMainWindow):
             return
         self._init_runtime(model=cleaned, base_url=self._rt.get("base_url"), workspace=self._rt.get("workspace"))
         self.settings_view.model_combo.setCurrentText(cleaned)
-        self.status_label.setText(f"Ready · {cleaned}")
+        self.status_label.setText("Ready")
         self._sync_wake_indicators()
         self._warm_up_model_async()
 
@@ -1934,7 +1980,7 @@ class RivoMainWindow(QMainWindow):
         self.quick_model_combo.blockSignals(True)
         self.quick_model_combo.setCurrentText(new_model)
         self.quick_model_combo.blockSignals(False)
-        self.status_label.setText(f"Ready · {new_model}")
+        self.status_label.setText("Ready")
         self._sync_wake_indicators()
         self._warm_up_model_async()
         QMessageBox.information(self, "Settings Saved", "Configuration updated and applied.")
@@ -1952,20 +1998,19 @@ class RivoMainWindow(QMainWindow):
         self._screen_perms_ready = ax and sr
         dark = self._theme_mode != "light"
         if ax and sr:
-            self.perms_btn.setText("Screen: Ready")
-            fg = "#34D399" if dark else "#047857"
-            self.perms_btn.setStyleSheet(
-                f"background-color: rgba(16,185,129,0.14); color: {fg}; "
-                "border: 1px solid rgba(16,185,129,0.35); border-radius: 8px; padding: 5px 10px; font-weight: 600;"
-            )
+            # Hide permission pill when macOS permissions are granted so header stays uncluttered
+            self.perms_btn.setVisible(False)
         else:
-            missing = ([] if ax else ["AX"]) + ([] if sr else ["Screen"])
-            self.perms_btn.setText(f"Grant {'+'.join(missing)}")
-            fg = "#FDE68A" if dark else "#92400E"
+            missing = ([] if ax else ["Accessibility"]) + ([] if sr else ["Screen"])
+            self.perms_btn.setText("Permissions")
+            self.perms_btn.setToolTip(f"Missing macOS permissions: {', '.join(missing)} (click to grant)")
+            fg = "#FCD34D" if dark else "#B45309"
             self.perms_btn.setStyleSheet(
-                f"background-color: rgba(245,158,11,0.16); color: {fg}; "
-                "border: 1px solid rgba(245,158,11,0.42); border-radius: 8px; padding: 5px 10px; font-weight: 600;"
+                f"background-color: rgba(245,158,11,0.12); color: {fg}; "
+                "border: 1px solid rgba(245,158,11,0.34); border-radius: 7px; padding: 0 10px; "
+                "font-size: 12px; font-weight: 600;"
             )
+            self.perms_btn.setVisible(True)
 
     def _on_grant_screen_permissions(self) -> None:
         perception = self._rt.get("perception")

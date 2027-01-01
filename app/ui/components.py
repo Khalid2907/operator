@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -20,12 +20,11 @@ from PySide6.QtWidgets import (
 
 from app.ui.markdown_render import extract_code_blocks, markdown_to_html
 from app.ui.theme import (
-    MARK_SVG,
     VOICE_STATE_COLORS,
     RivoTokens,
     get_palette,
     make_glyph_icon,
-    render_svg_pixmap,
+    render_brand_mark,
 )
 from app.ui.voice_hud import VOICE_STATE_TITLES, VoiceVisualizerWidget
 
@@ -110,7 +109,7 @@ class EmptyStateWidget(QFrame):
 
 
 class VoiceActivityBar(QFrame):
-    """Integrated workspace voice strip driven strictly by real backend voice & agent states."""
+    """Minimal, balanced workspace voice strip driven strictly by real backend voice & agent states."""
 
     talk_clicked = Signal()
     mute_clicked = Signal()
@@ -119,27 +118,26 @@ class VoiceActivityBar(QFrame):
     audio_settings_clicked = Signal()
     stop_listening_clicked = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, theme: str = "dark") -> None:
         super().__init__(parent)
         self.setObjectName("voiceStrip")
-        self.setFixedHeight(44)
+        self.setFixedHeight(36)
         self._state = "idle"
+        self._theme = theme
+        self._muted = False
+        self._mic_disabled = False
 
         row = QHBoxLayout(self)
-        row.setContentsMargins(12, 4, 12, 4)
-        row.setSpacing(10)
+        row.setContentsMargins(12, 0, 8, 0)
+        row.setSpacing(8)
 
         self.visualizer = VoiceVisualizerWidget(compact=True)
         row.addWidget(self.visualizer)
 
-        self.state_badge = QLabel("IDLE")
-        self.state_badge.setStyleSheet(
-            f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px; color: {RivoTokens.FLOW_CYAN};"
-        )
+        self.state_badge = QLabel("Ready")
         row.addWidget(self.state_badge)
 
-        self.transcript_lbl = QLabel("Voice ready — say 'Rivo' or press Ctrl+Space")
-        self.transcript_lbl.setStyleSheet(f"font-size: 12.5px; color: {RivoTokens.TEXT_SECONDARY};")
+        self.transcript_lbl = QLabel("Say 'Rivo' or Ctrl+Space")
         self.transcript_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row.addWidget(self.transcript_lbl, stretch=1)
 
@@ -147,35 +145,96 @@ class VoiceActivityBar(QFrame):
         self.speaker_pill.setVisible(False)
         row.addWidget(self.speaker_pill)
 
-        self.stop_speak_btn = QPushButton("Stop Speaking")
+        self.stop_speak_btn = QPushButton("Stop")
         self.stop_speak_btn.setObjectName("ghostBtn")
+        self.stop_speak_btn.setFixedHeight(26)
         self.stop_speak_btn.setVisible(False)
+        self.stop_speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_speak_btn.clicked.connect(self.stop_speaking_clicked.emit)
 
-        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn = QPushButton("Stop")
         self.cancel_btn.setObjectName("dangerBtn")
+        self.cancel_btn.setFixedHeight(26)
         self.cancel_btn.setVisible(False)
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.clicked.connect(self.cancel_task_clicked.emit)
 
-        self.stop_listening_btn = QPushButton("Stop Listening")
-        self.stop_listening_btn.setObjectName("dangerBtn")
-        self.stop_listening_btn.setToolTip("Release the microphone and ignore voice until Talk is pressed")
-        self.stop_listening_btn.clicked.connect(self.stop_listening_clicked.emit)
+        ctrls = QHBoxLayout()
+        ctrls.setContentsMargins(0, 0, 0, 0)
+        ctrls.setSpacing(4)
 
-        self.mute_btn = QPushButton("Voice: On")
-        self.mute_btn.setObjectName("ghostBtn")
+        self.mute_btn = QPushButton("")
+        self.mute_btn.setObjectName("iconBtn")
+        self.mute_btn.setFixedSize(26, 26)
+        self.mute_btn.setIconSize(QSize(14, 14))
+        self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mute_btn.setToolTip("Voice replies on — click to mute")
         self.mute_btn.clicked.connect(self.mute_clicked.emit)
 
-        self.audio_btn = QPushButton("Audio")
-        self.audio_btn.setObjectName("ghostBtn")
-        self.audio_btn.setToolTip("Open Voice & Microphone settings")
+        self.stop_listening_btn = QPushButton("")
+        self.stop_listening_btn.setObjectName("iconBtn")
+        self.stop_listening_btn.setFixedSize(26, 26)
+        self.stop_listening_btn.setIconSize(QSize(14, 14))
+        self.stop_listening_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_listening_btn.setToolTip("Turn off microphone until Talk is pressed")
+        self.stop_listening_btn.clicked.connect(self.stop_listening_clicked.emit)
+
+        self.audio_btn = QPushButton("")
+        self.audio_btn.setObjectName("iconBtn")
+        self.audio_btn.setFixedSize(26, 26)
+        self.audio_btn.setIconSize(QSize(14, 14))
+        self.audio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.audio_btn.setToolTip("Voice & microphone settings")
         self.audio_btn.clicked.connect(self.audio_settings_clicked.emit)
+
+        ctrls.addWidget(self.mute_btn)
+        ctrls.addWidget(self.stop_listening_btn)
+        ctrls.addWidget(self.audio_btn)
 
         row.addWidget(self.stop_speak_btn)
         row.addWidget(self.cancel_btn)
-        row.addWidget(self.stop_listening_btn)
-        row.addWidget(self.mute_btn)
-        row.addWidget(self.audio_btn)
+        row.addLayout(ctrls)
+        self.apply_theme(theme)
+
+    def apply_theme(self, mode: str) -> None:
+        self._theme = "light" if str(mode).lower() == "light" else "dark"
+        p = get_palette(self._theme)
+        self.transcript_lbl.setStyleSheet(f"font-size: 12px; color: {p.text_muted};")
+        self.audio_btn.setIcon(make_glyph_icon("sliders", p.text_secondary, 14))
+        self._refresh_state_label()
+        self._refresh_control_icons()
+
+    def _refresh_state_label(self) -> None:
+        p = get_palette(self._theme)
+        color = p.text_muted if self._state == "idle" else VOICE_STATE_COLORS.get(self._state, p.text_secondary)
+        title = VOICE_STATE_TITLES.get(self._state, "Ready")
+        self.state_badge.setText(title)
+        self.state_badge.setStyleSheet(f"font-size: 11.5px; font-weight: 600; color: {color};")
+
+    def _refresh_control_icons(self) -> None:
+        p = get_palette(self._theme)
+        self.mute_btn.setIcon(
+            make_glyph_icon(
+                "volume_off" if self._muted else "volume",
+                p.text_muted if self._muted else p.text_secondary,
+                14,
+            )
+        )
+        self.mute_btn.setToolTip("Voice muted — click to unmute" if self._muted else "Voice on — click to mute")
+        self.mute_btn.setAccessibleName("Voice Muted" if self._muted else "Voice On")
+        if self._mic_disabled:
+            rose = p.rose_light if self._theme == "dark" else p.rose
+            self.stop_listening_btn.setIcon(make_glyph_icon("mic_off", rose, 14))
+            self.stop_listening_btn.setStyleSheet(
+                "background-color: rgba(244, 63, 94, 0.14); border: none; border-radius: 7px;"
+            )
+            self.stop_listening_btn.setAccessibleName("Mic Off")
+            self.stop_listening_btn.setToolTip("Microphone off — press Talk to listen again")
+        else:
+            self.stop_listening_btn.setIcon(make_glyph_icon("mic", p.text_secondary, 14))
+            self.stop_listening_btn.setStyleSheet("")
+            self.stop_listening_btn.setAccessibleName("Stop Listening")
+            self.stop_listening_btn.setToolTip("Turn off microphone until Talk is pressed")
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self.visualizer.set_reduced_motion(enabled)
@@ -183,14 +242,9 @@ class VoiceActivityBar(QFrame):
     def set_voice_state(self, state: str, subtitle: str = "") -> None:
         self._state = state
         self.visualizer.set_state(state)
-        color = VOICE_STATE_COLORS.get(state, RivoTokens.FLOW_CYAN)
-        title = VOICE_STATE_TITLES.get(state, state.upper()).split("•")[0].strip()
-        self.state_badge.setText(title)
-        self.state_badge.setStyleSheet(
-            f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px; color: {color};"
-        )
+        self._refresh_state_label()
         if subtitle:
-            trimmed = subtitle if len(subtitle) <= 100 else subtitle[:97] + "…"
+            trimmed = subtitle if len(subtitle) <= 92 else subtitle[:89] + "…"
             self.transcript_lbl.setText(trimmed)
         self.stop_speak_btn.setVisible(state == "speaking")
         self.cancel_btn.setVisible(state in {"understanding", "executing", "thinking", "acting", "human_control"})
@@ -208,14 +262,12 @@ class VoiceActivityBar(QFrame):
         self.visualizer.set_level(rms)
 
     def set_muted(self, muted: bool) -> None:
-        self.mute_btn.setText("Voice: Muted" if muted else "Voice: On")
+        self._muted = bool(muted)
+        self._refresh_control_icons()
 
     def set_listening_disabled(self, disabled: bool) -> None:
-        self.stop_listening_btn.setText("Mic Off" if disabled else "Stop Listening")
-        self.stop_listening_btn.setToolTip(
-            "Press Talk to enable the microphone again" if disabled else
-            "Release the microphone and ignore voice until Talk is pressed"
-        )
+        self._mic_disabled = bool(disabled)
+        self._refresh_control_icons()
 
 
 class InlineApprovalBanner(QFrame):
@@ -237,10 +289,11 @@ class InlineApprovalBanner(QFrame):
         self.current_preview: dict[str, Any] = {}
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(8)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(8)
         self.badge = StatusBadge("waiting_approval", "Approval Required")
         self.title_lbl = QLabel("Authorization required")
         self.title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700;")
@@ -277,8 +330,9 @@ class InlineApprovalBanner(QFrame):
 
         # Inline revision box (for draft/email previews)
         rev_row = QHBoxLayout()
+        rev_row.setSpacing(8)
         self.revision_input = QLineEdit()
-        self.revision_input.setPlaceholderText("Ask for a change before sending (e.g. 'make it shorter', 'mention tomorrow')…")
+        self.revision_input.setPlaceholderText("Ask for a change before sending…")
         self.revision_input.setVisible(False)
         self.revision_btn = QPushButton("Request Revision")
         self.revision_btn.setObjectName("secondaryBtn")
@@ -289,6 +343,7 @@ class InlineApprovalBanner(QFrame):
         lay.addLayout(rev_row)
 
         btns = QHBoxLayout()
+        btns.setSpacing(8)
         self.approve_btn = QPushButton("Approve Once")
         self.approve_btn.clicked.connect(lambda: self.decided.emit(True))
 
@@ -451,17 +506,18 @@ class EditorialMessageWidget(QFrame):
         self.setObjectName("userMessageCard" if is_user else "assistantMessageBlock")
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16 if is_user else 6, 12 if is_user else 8, 16 if is_user else 6, 12 if is_user else 10)
-        outer.setSpacing(6)
+        outer.setContentsMargins(16 if is_user else 4, 12 if is_user else 8, 16 if is_user else 4, 12 if is_user else 8)
+        outer.setSpacing(8)
 
         # Header row (clean subtle role indicator + Copy actions)
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
+        self._mark_lbl: QLabel | None = None
         if not is_user:
-            mark = QLabel()
-            mark.setFixedSize(18, 18)
-            mark.setPixmap(render_svg_pixmap(MARK_SVG, 18))
-            hdr.addWidget(mark)
+            self._mark_lbl = QLabel()
+            self._mark_lbl.setFixedSize(18, 18)
+            self._mark_lbl.setPixmap(render_brand_mark(18, theme=theme))
+            hdr.addWidget(self._mark_lbl)
             self.name_lbl = QLabel("Rivo")
         else:
             self.name_lbl = QLabel("You")
@@ -509,6 +565,8 @@ class EditorialMessageWidget(QFrame):
 
     def _apply_chrome_theme(self, theme: str) -> None:
         p = get_palette(theme)
+        if self._mark_lbl is not None:
+            self._mark_lbl.setPixmap(render_brand_mark(18, theme=theme))
         if self.role == "user":
             self.name_lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {p.accent};")
         else:

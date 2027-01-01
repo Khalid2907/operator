@@ -81,14 +81,14 @@ class SettingsView(QWidget):
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         # Left sub-navigation list
         nav_card = QFrame()
         nav_card.setObjectName("surfaceCard")
-        nav_card.setFixedWidth(180)
+        nav_card.setFixedWidth(168)
         nl = QVBoxLayout(nav_card)
-        nl.setContentsMargins(8, 10, 8, 10)
+        nl.setContentsMargins(8, 8, 8, 8)
         nl.setSpacing(4)
         self.section_list = QListWidget()
         self.section_list.setObjectName("conversationList")
@@ -100,7 +100,7 @@ class SettingsView(QWidget):
 
         # Right stacked section pages + shared Apply bar
         right_col = QVBoxLayout()
-        right_col.setSpacing(10)
+        right_col.setSpacing(12)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._wrap_scroll(self._build_general_page()))
@@ -112,7 +112,7 @@ class SettingsView(QWidget):
         right_col.addWidget(self.stack, stretch=1)
 
         footer = QHBoxLayout()
-        self.apply_btn = QPushButton("Save && Apply Settings")
+        self.apply_btn = QPushButton("Save Settings")
         self.apply_btn.clicked.connect(self._emit_apply)
         footer.addStretch()
         footer.addWidget(self.apply_btn)
@@ -148,10 +148,10 @@ class SettingsView(QWidget):
         card = QFrame()
         card.setObjectName("surfaceCard")
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(12)
         t = QLabel(title)
-        t.setStyleSheet("font-size: 15px; font-weight: 700;")
+        t.setStyleSheet("font-size: 14.5px; font-weight: 600;")
         s = QLabel(subtitle)
         s.setWordWrap(True)
         s.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY};")

@@ -1,4 +1,4 @@
-"""Collapsible, compact navigation sidebar with searchable Recent Conversations."""
+"""Clean, sectioned collapsible sidebar with compact header and bottom profile + gear bar."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from app.ui.theme import (
 
 
 class CollapsibleSidebar(QFrame):
-    """Minimal collapsible left sidebar (244 px expanded <-> 58 px rail)."""
+    """Minimal, sectioned left sidebar (236 px expanded <-> 56 px icon rail)."""
 
     nav_selected = Signal(int)
     new_conversation_requested = Signal()
@@ -39,17 +39,19 @@ class CollapsibleSidebar(QFrame):
     conversation_search_changed = Signal(str)
     mic_toggled = Signal()
 
-    EXPANDED_WIDTH = 244
-    COLLAPSED_WIDTH = 58
+    EXPANDED_WIDTH = 236
+    COLLAPSED_WIDTH = 56
 
-    NAV_SPEC: tuple[tuple[str, str, str], ...] = (
-        ("Workspace", "chat", "Natural-language chat, voice & live tasks"),
-        ("Tasks", "tasks", "Structured tasks, steps, pause/resume & history"),
-        ("Computer Activity", "computer", "Live active app, window, browser & screen state"),
-        ("Files", "files", "Browse, preview & organize Downloads and workspace"),
-        ("Memory", "memory", "Personal memory & Personal Voice Engine"),
-        ("Settings", "settings", "General, AI models, voice, autonomy & permissions"),
-        ("Integrations", "settings", "Connected accounts (Gmail, Google Calendar) & OAuth scopes"),
+    # (nav_index, label, icon_key, tooltip)
+    WORKSPACE_NAV: tuple[tuple[int, str, str, str], ...] = (
+        (0, "Chat", "chat", "Workspace & conversation"),
+        (1, "Tasks", "tasks", "Active & past tasks"),
+        (2, "Computer", "computer", "Live screen & desktop activity"),
+        (3, "Files", "files", "Browse & organize files"),
+    )
+    SYSTEM_NAV: tuple[tuple[int, str, str, str], ...] = (
+        (6, "Integrations", "plug", "Gmail, Calendar & connectors"),
+        (4, "Memory", "memory", "Personal memory & style"),
     )
 
     def __init__(self, parent: QWidget | None = None, *, theme: str = "dark") -> None:
@@ -59,76 +61,73 @@ class CollapsibleSidebar(QFrame):
         self._collapsed = False
         self._reduced_motion = False
         self._active_idx = 0
+        self._mic_active = False
         self._anim: QPropertyAnimation | None = None
         self.setFixedWidth(self.EXPANDED_WIDTH)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 12, 10, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(12)
 
-        # Header: RIVO mark + wordmark + collapse button
+        # ── Top Header: Brand mark + compact '+' and collapse icon buttons ─
         hdr = QHBoxLayout()
-        hdr.setSpacing(8)
+        hdr.setContentsMargins(2, 0, 0, 0)
+        hdr.setSpacing(6)
+
         self.logo_lbl = QLabel()
-        self.logo_lbl.setFixedSize(28, 28)
-        self.logo_lbl.setPixmap(render_svg_pixmap(APP_ICON_SVG, 28))
+        self.logo_lbl.setFixedSize(22, 22)
+        self.logo_lbl.setPixmap(render_svg_pixmap(APP_ICON_SVG, 22))
         hdr.addWidget(self.logo_lbl)
 
         self.wordmark_lbl = QLabel("RIVO")
-        self.wordmark_lbl.setStyleSheet(
-            f"font-size: 14.5px; font-weight: 800; letter-spacing: 2.6px; color: {get_palette(theme).text_primary};"
-        )
         hdr.addWidget(self.wordmark_lbl)
         hdr.addStretch()
 
+        self.new_chat_btn = QPushButton("")
+        self.new_chat_btn.setObjectName("iconBtn")
+        self.new_chat_btn.setFixedSize(28, 28)
+        self.new_chat_btn.setIconSize(QSize(15, 15))
+        self.new_chat_btn.setToolTip("New chat (Cmd+N)")
+        self.new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_chat_btn.clicked.connect(self.new_conversation_requested.emit)
+        hdr.addWidget(self.new_chat_btn)
+
         self.collapse_btn = QPushButton("")
-        self.collapse_btn.setObjectName("ghostBtn")
+        self.collapse_btn.setObjectName("iconBtn")
         self.collapse_btn.setFixedSize(28, 28)
-        self.collapse_btn.setToolTip("Collapse / expand sidebar (Cmd+\\)")
+        self.collapse_btn.setIconSize(QSize(15, 15))
+        self.collapse_btn.setToolTip("Toggle sidebar (Cmd+\\)")
         self.collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.collapse_btn.clicked.connect(self.toggle_collapsed)
         hdr.addWidget(self.collapse_btn)
         lay.addLayout(hdr)
 
-        # New Conversation primary action
-        self.new_chat_btn = QPushButton(" New Conversation")
-        self.new_chat_btn.setObjectName("newChatBtn")
-        self.new_chat_btn.setToolTip("Start a new conversation (Cmd+N)")
-        self.new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_chat_btn.clicked.connect(self.new_conversation_requested.emit)
-        lay.addWidget(self.new_chat_btn)
+        # ── Navigation Sections (Workspace + System) ──────────────────────
+        self._nav_buttons: dict[int, QPushButton] = {}
+        self._section_labels: list[QLabel] = []
+        self._dividers: list[QFrame] = []
 
-        # Primary navigation list
-        self._nav_buttons: list[QPushButton] = []
-        for idx, (label, icon_key, tip) in enumerate(self.NAV_SPEC):
-            btn = QPushButton(f"  {label}")
-            btn.setProperty("navItem", True)
-            btn.setProperty("active", idx == 0)
-            btn.setProperty("iconKey", icon_key)
-            btn.setProperty("fullLabel", label)
-            btn.setIconSize(QSize(16, 16))
-            btn.setToolTip(tip)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _c=False, i=idx: self._on_nav_clicked(i))
-            lay.addWidget(btn)
-            self._nav_buttons.append(btn)
+        self._add_nav_section(lay, "WORKSPACE", self.WORKSPACE_NAV)
+        self._add_divider(lay)
+        self._add_nav_section(lay, "SYSTEM", self.SYSTEM_NAV)
+        self._add_divider(lay)
 
-        # Recent Conversations section (hidden cleanly when collapsed)
+        # ── Recent Conversations Section ──────────────────────────────────
         self.recent_container = QWidget()
+        self.recent_container.setObjectName("transparentContainer")
         rec_lay = QVBoxLayout(self.recent_container)
-        rec_lay.setContentsMargins(0, 8, 0, 0)
-        rec_lay.setSpacing(6)
+        rec_lay.setContentsMargins(0, 0, 0, 0)
+        rec_lay.setSpacing(8)
 
         self.recent_hdr = QLabel("RECENT")
-        self.recent_hdr.setStyleSheet(
-            f"font-size: 10px; font-weight: 700; letter-spacing: 0.9px; color: {RivoTokens.TEXT_MUTED}; padding-left: 4px;"
-        )
+        self.recent_hdr.setProperty("sectionHeader", True)
         rec_lay.addWidget(self.recent_hdr)
 
         self.search_input = QLineEdit()
         self.search_input.setObjectName("sidebarSearch")
-        self.search_input.setPlaceholderText("Search conversations…")
+        self.search_input.setPlaceholderText("Search…")
         self.search_input.setClearButtonEnabled(True)
+        self.search_input.setFixedHeight(28)
         self.search_input.textChanged.connect(self.conversation_search_changed.emit)
         rec_lay.addWidget(self.search_input)
 
@@ -141,40 +140,107 @@ class CollapsibleSidebar(QFrame):
 
         lay.addWidget(self.recent_container, stretch=1)
 
-        # Minimal live status footer (Mic pill + active model)
+        # ── Compact Bottom Bar: Profile + Mic Icon + Settings Gear Icon ───
         self.footer_card = QFrame()
-        self.footer_card.setObjectName("sidebarFooterCard")
-        fc_lay = QVBoxLayout(self.footer_card)
-        fc_lay.setContentsMargins(10, 8, 10, 8)
-        fc_lay.setSpacing(5)
+        self.footer_card.setObjectName("sidebarFooterBar")
+        fc_lay = QHBoxLayout(self.footer_card)
+        fc_lay.setContentsMargins(0, 10, 0, 0)
+        fc_lay.setSpacing(4)
 
-        self.mic_pill_btn = QPushButton("Mic: Always On")
-        self.mic_pill_btn.setObjectName("secondaryBtn")
+        self.profile_btn = QPushButton("  Profile")
+        self.profile_btn.setObjectName("profileBtn")
+        self.profile_btn.setIconSize(QSize(15, 15))
+        self.profile_btn.setFixedHeight(30)
+        self.profile_btn.setToolTip("Profile, memory & personal voice")
+        self.profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.profile_btn.clicked.connect(lambda: self._on_nav_clicked(4))
+        fc_lay.addWidget(self.profile_btn, stretch=1)
+
+        self.mic_pill_btn = QPushButton("")
+        self.mic_pill_btn.setObjectName("iconBtn")
+        self.mic_pill_btn.setFixedSize(28, 28)
+        self.mic_pill_btn.setIconSize(QSize(14, 14))
         self.mic_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mic_pill_btn.setToolTip("Toggle always-on live voice control")
+        self.mic_pill_btn.setToolTip("Toggle always-on voice")
         self.mic_pill_btn.clicked.connect(self.mic_toggled.emit)
-
-        self.model_meta_lbl = QLabel("qwen3.5:4b • Balanced")
-        self.model_meta_lbl.setStyleSheet(
-            f"font-size: 11px; color: {RivoTokens.TEXT_MUTED}; font-family: {RivoTokens.FONT_MONO};"
-        )
         fc_lay.addWidget(self.mic_pill_btn)
-        fc_lay.addWidget(self.model_meta_lbl)
-        lay.addWidget(self.footer_card)
 
+        self.settings_btn = QPushButton("")
+        self.settings_btn.setObjectName("iconBtn")
+        self.settings_btn.setFixedSize(28, 28)
+        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_btn.setToolTip("Settings (Cmd+,)")
+        self.settings_btn.clicked.connect(lambda: self._on_nav_clicked(5))
+        fc_lay.addWidget(self.settings_btn)
+
+        lay.addWidget(self.footer_card)
         self.apply_theme(theme)
+
+    def _add_divider(self, parent_lay: QVBoxLayout) -> None:
+        line = QFrame()
+        line.setObjectName("sidebarDivider")
+        parent_lay.addWidget(line)
+        self._dividers.append(line)
+
+    def _add_nav_section(
+        self,
+        parent_lay: QVBoxLayout,
+        title: str,
+        items: tuple[tuple[int, str, str, str], ...],
+    ) -> None:
+        sec_lay = QVBoxLayout()
+        sec_lay.setContentsMargins(0, 0, 0, 0)
+        sec_lay.setSpacing(2)
+
+        hdr = QLabel(title)
+        hdr.setProperty("sectionHeader", True)
+        sec_lay.addWidget(hdr)
+        sec_lay.addSpacing(2)
+        self._section_labels.append(hdr)
+
+        for idx, label, icon_key, tip in items:
+            btn = QPushButton(f"  {label}")
+            btn.setProperty("navItem", True)
+            btn.setProperty("active", idx == 0)
+            btn.setProperty("iconKey", icon_key)
+            btn.setProperty("fullLabel", label)
+            btn.setIconSize(QSize(15, 15))
+            btn.setFixedHeight(32)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, i=idx: self._on_nav_clicked(i))
+            sec_lay.addWidget(btn)
+            self._nav_buttons[idx] = btn
+
+        parent_lay.addLayout(sec_lay)
 
     def apply_theme(self, theme: str) -> None:
         self._theme = theme
         p = get_palette(theme)
         self.wordmark_lbl.setStyleSheet(
-            f"font-size: 14.5px; font-weight: 800; letter-spacing: 2.6px; color: {p.text_primary};"
+            f"font-size: 13px; font-weight: 700; letter-spacing: 2.2px; color: {p.text_primary};"
         )
         self.collapse_btn.setIcon(make_glyph_icon("sidebar", p.text_secondary, 15))
-        self.new_chat_btn.setIcon(make_glyph_icon("plus", p.accent, 15))
-        for idx, btn in enumerate(self._nav_buttons):
+        self.new_chat_btn.setIcon(make_glyph_icon("plus", p.text_secondary, 15))
+        self.profile_btn.setIcon(
+            make_glyph_icon("user", p.accent if self._active_idx == 4 else p.text_secondary, 15)
+        )
+        self.settings_btn.setIcon(
+            make_glyph_icon("settings", p.accent if self._active_idx == 5 else p.text_secondary, 15)
+        )
+        self._refresh_mic_icon()
+        for idx, btn in self._nav_buttons.items():
             ic_color = p.accent if idx == self._active_idx else p.text_secondary
             btn.setIcon(make_glyph_icon(str(btn.property("iconKey")), ic_color, 15))
+
+    def _refresh_mic_icon(self) -> None:
+        p = get_palette(self._theme)
+        if self._mic_active:
+            self.mic_pill_btn.setIcon(make_glyph_icon("mic", p.accent, 14))
+        else:
+            self.mic_pill_btn.setIcon(make_glyph_icon("mic_off", p.text_muted, 14))
+        self.mic_pill_btn.setStyleSheet("")
 
     def set_reduced_motion(self, enabled: bool) -> None:
         self._reduced_motion = bool(enabled)
@@ -186,12 +252,24 @@ class CollapsibleSidebar(QFrame):
     def set_active_nav(self, index: int) -> None:
         self._active_idx = index
         p = get_palette(self._theme)
-        for i, btn in enumerate(self._nav_buttons):
-            active = i == index
+        for idx, btn in self._nav_buttons.items():
+            active = idx == index
             btn.setProperty("active", active)
             btn.setIcon(make_glyph_icon(str(btn.property("iconKey")), p.accent if active else p.text_secondary, 15))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+        settings_active = index == 5
+        self.settings_btn.setProperty("active", settings_active)
+        self.settings_btn.setIcon(make_glyph_icon("settings", p.accent if settings_active else p.text_secondary, 15))
+        self.settings_btn.style().unpolish(self.settings_btn)
+        self.settings_btn.style().polish(self.settings_btn)
+
+        profile_active = index == 4
+        self.profile_btn.setProperty("active", profile_active)
+        self.profile_btn.setIcon(make_glyph_icon("user", p.accent if profile_active else p.text_secondary, 15))
+        self.profile_btn.style().unpolish(self.profile_btn)
+        self.profile_btn.style().polish(self.profile_btn)
 
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self._collapsed)
@@ -204,10 +282,13 @@ class CollapsibleSidebar(QFrame):
 
         self.logo_lbl.setVisible(not collapsed)
         self.wordmark_lbl.setVisible(not collapsed)
+        self.new_chat_btn.setVisible(not collapsed)
         self.recent_container.setVisible(not collapsed)
-        self.footer_card.setVisible(not collapsed)
-        self.new_chat_btn.setText("" if collapsed else " New Conversation")
-        for btn in self._nav_buttons:
+        self.profile_btn.setVisible(not collapsed)
+        self.mic_pill_btn.setVisible(not collapsed)
+        for lbl in self._section_labels:
+            lbl.setVisible(not collapsed)
+        for btn in self._nav_buttons.values():
             btn.setText("" if collapsed else f"  {btn.property('fullLabel')}")
 
         if self._reduced_motion:
@@ -239,15 +320,11 @@ class CollapsibleSidebar(QFrame):
         self.conv_list.blockSignals(False)
 
     def set_footer_status(self, *, mic_text: str, mic_active: bool, model_summary: str) -> None:
-        self.mic_pill_btn.setText(mic_text)
-        if mic_active:
-            self.mic_pill_btn.setStyleSheet(
-                "background-color: rgba(16, 185, 129, 0.16); color: #34D399; "
-                "border: 1px solid rgba(16, 185, 129, 0.42); border-radius: 8px; padding: 6px 10px; font-weight: 600;"
-            )
-        else:
-            self.mic_pill_btn.setStyleSheet("")
-        self.model_meta_lbl.setText(model_summary)
+        self._mic_active = bool(mic_active)
+        self.mic_pill_btn.setToolTip(f"{mic_text} — click to toggle always-on voice")
+        self._refresh_mic_icon()
+        self.profile_btn.setText("  Profile")
+        self.profile_btn.setToolTip(f"Profile & Memory ({model_summary})")
 
     def _on_conv_clicked(self, item: QListWidgetItem) -> None:
         cid = item.data(Qt.ItemDataRole.UserRole)
@@ -260,8 +337,8 @@ class CollapsibleSidebar(QFrame):
             return
         cid = int(item.data(Qt.ItemDataRole.UserRole))
         menu = QMenu(self)
-        ren = menu.addAction("Rename Conversation…")
-        dl = menu.addAction("Delete Conversation")
+        ren = menu.addAction("Rename…")
+        dl = menu.addAction("Delete")
         chosen = menu.exec(self.conv_list.mapToGlobal(pos))
         if chosen is ren:
             new_title, ok = QInputDialog.getText(

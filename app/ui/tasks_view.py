@@ -44,23 +44,23 @@ class TasksView(QWidget):
         active_card = QFrame()
         active_card.setObjectName("surfaceCard")
         ac = QVBoxLayout(active_card)
-        ac.setContentsMargins(14, 12, 14, 12)
+        ac.setContentsMargins(16, 12, 16, 12)
         ac.setSpacing(8)
 
         row1 = QHBoxLayout()
+        row1.setSpacing(8)
         lbl = QLabel("ACTIVE TASK")
-        lbl.setStyleSheet(f"font-size: 10px; font-weight: 700; letter-spacing: 0.9px; color: {RivoTokens.TEXT_MUTED};")
+        lbl.setStyleSheet(f"font-size: 10px; font-weight: 600; letter-spacing: 0.7px; color: {RivoTokens.TEXT_MUTED};")
         self.active_badge = StatusBadge("ready", "Idle")
         self.active_counts_lbl = QLabel("")
         self.active_counts_lbl.setStyleSheet(f"font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
         row1.addWidget(lbl)
-        row1.addSpacing(6)
         row1.addWidget(self.active_badge)
         row1.addStretch()
         row1.addWidget(self.active_counts_lbl)
         ac.addLayout(row1)
 
-        self.active_goal_lbl = QLabel("No task currently running.")
+        self.active_goal_lbl = QLabel("No active task.")
         self.active_goal_lbl.setWordWrap(True)
         self.active_goal_lbl.setStyleSheet("font-size: 13.5px; font-weight: 600;")
         ac.addWidget(self.active_goal_lbl)
@@ -81,12 +81,12 @@ class TasksView(QWidget):
         self.resume_btn.setEnabled(False)
         self.resume_btn.clicked.connect(self.resume_requested.emit)
 
-        self.stop_btn = QPushButton("Stop / Cancel")
+        self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("dangerBtn")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
 
-        self.resume_cp_btn = QPushButton("Resume Last Interrupted Task")
+        self.resume_cp_btn = QPushButton("Resume Interrupted")
         self.resume_cp_btn.setObjectName("secondaryBtn")
         self.resume_cp_btn.setVisible(False)
         self.resume_cp_btn.clicked.connect(self.resume_interrupted_requested.emit)
@@ -101,22 +101,21 @@ class TasksView(QWidget):
 
         # Filter bar
         filt_row = QHBoxLayout()
-        filt_row.setSpacing(6)
+        filt_row.setSpacing(8)
         self._filter_btns: dict[str, QPushButton] = {}
         for key, text in (
             ("all", "All"),
             ("running", "Running"),
             ("completed", "Completed"),
-            ("partial", "Partial"),
             ("blocked", "Blocked"),
             ("failed", "Failed"),
-            ("cancelled", "Cancelled"),
             ("interrupted", "Interrupted"),
         ):
             b = QPushButton(text)
             b.setObjectName("chipBtn")
             b.setCheckable(True)
             b.setChecked(key == "all")
+            b.setFixedHeight(28)
             b.clicked.connect(lambda _c=False, k=key: self._set_filter(k))
             filt_row.addWidget(b)
             self._filter_btns[key] = b
@@ -149,13 +148,13 @@ class TasksView(QWidget):
         detail_card = QFrame()
         detail_card.setObjectName("surfaceCard")
         dl = QVBoxLayout(detail_card)
-        dl.setContentsMargins(14, 12, 14, 12)
-        dl.setSpacing(6)
-        dh = QLabel("TASK DETAILS, STEPS & VERIFICATION")
-        dh.setStyleSheet(f"font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: {RivoTokens.TEXT_MUTED};")
+        dl.setContentsMargins(16, 12, 16, 12)
+        dl.setSpacing(8)
+        dh = QLabel("DETAILS")
+        dh.setStyleSheet(f"font-size: 10px; font-weight: 600; letter-spacing: 0.7px; color: {RivoTokens.TEXT_MUTED};")
         self.detail_view = QTextEdit()
         self.detail_view.setReadOnly(True)
-        self.detail_view.setPlaceholderText("Select a task on the left to inspect its plan, tool executions, errors, and verification results.")
+        self.detail_view.setPlaceholderText("Select a task to inspect details.")
         self.detail_view.setStyleSheet(f"font-family: {RivoTokens.FONT_MONO}; font-size: 11.5px;")
         dl.addWidget(dh)
         dl.addWidget(self.detail_view, stretch=1)

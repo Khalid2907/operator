@@ -108,6 +108,12 @@ def test_main_window_navigation_voice_states_files_and_theme(
 
         # Collapsible sidebar (reduced motion mode -> instant width change)
         win._apply_reduced_motion(True)
+        assert win.sidebar.profile_btn.text().strip() == "Profile"
+        assert win.sidebar.settings_btn.toolTip().startswith("Settings")
+        win.sidebar.settings_btn.click()
+        assert win.page_title_lbl.text() == "Settings"
+        win.sidebar.profile_btn.click()
+        assert win.page_title_lbl.text() == "Memory"
         win.sidebar.set_collapsed(True)
         assert win.sidebar.maximumWidth() == win.sidebar.COLLAPSED_WIDTH
         win.sidebar.set_collapsed(False)
@@ -135,11 +141,15 @@ def test_main_window_navigation_voice_states_files_and_theme(
         assert win.files_view.plan_table.rowCount() >= 20
         assert win.files_view.execute_plan_btn.isEnabled() is True
 
-        # Live Light <-> Dark theme toggle
+        # Live Light <-> Dark theme toggle propagates across workspace, voice bar & floating HUD
         win._apply_theme("light")
         assert win._theme_mode == "light"
+        assert win.voice_bar._theme == "light"
+        assert win.hud._theme == "light"
         win._apply_theme("dark")
         assert win._theme_mode == "dark"
+        assert win.voice_bar._theme == "dark"
+        assert win.hud._theme == "dark"
     finally:
         win._force_quit = True
         win.close()

@@ -42,23 +42,15 @@ class IntegrationsView(QWidget):
         root.setSpacing(12)
 
         hdr = QHBoxLayout()
-        tcol = QVBoxLayout()
-        tcol.setSpacing(2)
-        title = QLabel("Integrations")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        sub = QLabel(
-            "Official OAuth API connectors stored in your private vault (0600). "
-            "External sends always require explicit approval with full preview."
-        )
+        hdr.setSpacing(8)
+        sub = QLabel("Official OAuth connectors stored locally (0600). External sends always require approval.")
         sub.setWordWrap(True)
         sub.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY};")
-        tcol.addWidget(title)
-        tcol.addWidget(sub)
 
-        self.refresh_btn = QPushButton("Refresh Status")
+        self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.setObjectName("secondaryBtn")
         self.refresh_btn.clicked.connect(self.refresh)
-        hdr.addLayout(tcol, stretch=1)
+        hdr.addWidget(sub, stretch=1)
         hdr.addWidget(self.refresh_btn)
         root.addLayout(hdr)
 
@@ -73,28 +65,27 @@ class IntegrationsView(QWidget):
         self.gmail_card = QFrame()
         self.gmail_card.setObjectName("surfaceCard")
         gl = QVBoxLayout(self.gmail_card)
-        gl.setContentsMargins(16, 14, 16, 14)
+        gl.setContentsMargins(16, 16, 16, 16)
         gl.setSpacing(8)
 
         g_hdr = QHBoxLayout()
-        g_title = QLabel("Gmail (Official REST API + OAuth 2.0 PKCE)")
-        g_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        g_hdr.setSpacing(8)
+        g_title = QLabel("Gmail")
+        g_title.setStyleSheet("font-size: 14px; font-weight: 600;")
         self.gmail_badge = StatusBadge("not_configured", "Not Configured")
         g_hdr.addWidget(g_title)
         g_hdr.addStretch()
         g_hdr.addWidget(self.gmail_badge)
         gl.addLayout(g_hdr)
 
-        self.gmail_meta_lbl = QLabel("Checking Gmail connection status…")
+        self.gmail_meta_lbl = QLabel("Checking status…")
         self.gmail_meta_lbl.setWordWrap(True)
         self.gmail_meta_lbl.setStyleSheet(
             f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};"
         )
         gl.addWidget(self.gmail_meta_lbl)
 
-        self.gmail_scopes_lbl = QLabel(
-            "Minimum scopes: gmail.readonly + gmail.compose (drafts & explicit-approval send only)"
-        )
+        self.gmail_scopes_lbl = QLabel("Scopes: gmail.readonly, gmail.compose")
         self.gmail_scopes_lbl.setWordWrap(True)
         self.gmail_scopes_lbl.setStyleSheet(f"font-size: 11.5px; color: {RivoTokens.TEXT_MUTED};")
         gl.addWidget(self.gmail_scopes_lbl)
@@ -102,10 +93,11 @@ class IntegrationsView(QWidget):
         self.oauth_url_input = QLineEdit()
         self.oauth_url_input.setReadOnly(True)
         self.oauth_url_input.setVisible(False)
-        self.oauth_url_input.setPlaceholderText("Google OAuth consent URL appears here when connecting…")
+        self.oauth_url_input.setPlaceholderText("OAuth consent URL…")
         gl.addWidget(self.oauth_url_input)
 
         g_btns = QHBoxLayout()
+        g_btns.setSpacing(8)
         self.gmail_connect_btn = QPushButton("Connect Gmail")
         self.gmail_connect_btn.clicked.connect(lambda: self._on_connect(include_calendar=False))
 
@@ -124,19 +116,20 @@ class IntegrationsView(QWidget):
         self.cal_card = QFrame()
         self.cal_card.setObjectName("surfaceCard")
         cl = QVBoxLayout(self.cal_card)
-        cl.setContentsMargins(16, 14, 16, 14)
+        cl.setContentsMargins(16, 16, 16, 16)
         cl.setSpacing(8)
 
         c_hdr = QHBoxLayout()
-        c_title = QLabel("Google Calendar (Optional Incremental Scope)")
-        c_title.setStyleSheet("font-size: 14px; font-weight: 700;")
-        self.cal_badge = StatusBadge("not_configured", "Scope Not Granted")
+        c_hdr.setSpacing(8)
+        c_title = QLabel("Google Calendar")
+        c_title.setStyleSheet("font-size: 14px; font-weight: 600;")
+        self.cal_badge = StatusBadge("not_configured", "Not Granted")
         c_hdr.addWidget(c_title)
         c_hdr.addStretch()
         c_hdr.addWidget(self.cal_badge)
         cl.addLayout(c_hdr)
 
-        self.cal_meta_lbl = QLabel("Requires explicit opt-in scope: calendar.events")
+        self.cal_meta_lbl = QLabel("Optional scope: calendar.events")
         self.cal_meta_lbl.setWordWrap(True)
         self.cal_meta_lbl.setStyleSheet(
             f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};"
@@ -144,6 +137,7 @@ class IntegrationsView(QWidget):
         cl.addWidget(self.cal_meta_lbl)
 
         c_btns = QHBoxLayout()
+        c_btns.setSpacing(8)
         self.cal_connect_btn = QPushButton("Connect Gmail + Calendar")
         self.cal_connect_btn.setObjectName("secondaryBtn")
         self.cal_connect_btn.clicked.connect(lambda: self._on_connect(include_calendar=True))
@@ -157,16 +151,17 @@ class IntegrationsView(QWidget):
         future_card.setObjectName("subtleCard")
         fl = QVBoxLayout(future_card)
         fl.setContentsMargins(16, 12, 16, 12)
-        fl.setSpacing(6)
-        fh = QLabel("FUTURE CONNECTORS (NOT YET IMPLEMENTED)")
-        fh.setStyleSheet(f"font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: {RivoTokens.TEXT_MUTED};")
+        fl.setSpacing(8)
+        fh = QLabel("UPCOMING")
+        fh.setStyleSheet(f"font-size: 10px; font-weight: 600; letter-spacing: 0.7px; color: {RivoTokens.TEXT_MUTED};")
         fl.addWidget(fh)
         for name, desc in (
-            ("Google Contacts", "Planned — API connector not yet wired."),
-            ("Slack", "Planned — OAuth workspace integration not yet wired."),
+            ("Google Contacts", "Not wired yet"),
+            ("Slack", "Not wired yet"),
         ):
             row = QHBoxLayout()
-            nl = QLabel(f"<b>{name}</b> — {desc}")
+            row.setSpacing(8)
+            nl = QLabel(f"<b>{name}</b> · {desc}")
             nl.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY};")
             b = StatusBadge("pending", "Unavailable")
             row.addWidget(nl, stretch=1)
