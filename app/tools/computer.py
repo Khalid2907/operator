@@ -6,8 +6,14 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.computer.controllers import ApplicationController, BrowserController, DesktopController
+from app.computer.command_grammar import (
+    CommandExecutor,
+    NORM1000,
+    execute_command_lines,
+)
 from app.computer.fs_index import FilesystemIndex
 from app.computer.handoff import HandoffController
+from app.computer.navigation_mode import NavigationController, NavigationMode
 from app.computer.perception import PerceptionEngine
 from app.computer.system_info import (
     collect_hardware_and_os,
@@ -145,6 +151,32 @@ class ScrollArgs(BaseModel):
     y: float | None = Field(default=None, ge=0)
 
 
+class ExecuteCommandLineArgs(BaseModel):
+    command_line: str = Field(
+        ...,
+        min_length=1,
+        max_length=4000,
+        description="One or more Freefall command lines (click, type, press, scroll, drag, open, wait, say, done, task add|activate|done, point X Y, circle/arrow/highlight/clear, press #N, ...).",
+    )
+    space: str = Field(
+        default="pixels",
+        description="Coordinate space: 'pixels' (screenshot pixels) or 'norm1000' (0-1000 grid, e.g. Gemini/Qwen-VL).",
+    )
+    width: int | None = Field(default=None, ge=0, description="Frame width in pixels (required for norm1000).")
+    height: int | None = Field(default=None, ge=0, description="Frame height in pixels (required for norm1000).")
+    element_table: str = Field(
+        default="",
+        description="Optional JSON dict mapping element ids to Accessibility elements (from inspect_accessibility_tree) for press #N / type #N / focus #N.",
+    )
+
+
+class SetNavigationModeArgs(BaseModel):
+    mode: str = Field(
+        ...,
+        description="Navigation mode: 'dry-run', 'background', 'drive', or 'guide' (Guide shows/draws but never clicks or types).",
+    )
+
+
 class BrowserNavigateArgs(BaseModel):
     url: str = Field(..., min_length=8, max_length=2048, description="Public http:// or https:// URL.")
 
@@ -224,6 +256,27 @@ def register_computer_tools(
     root = workspace_root.resolve()
     active_scope = scope or FileScope(workspace=root)
     app_ctrl = ApplicationController(perception, desktop)
+
+    # Freefall-style navigation mode (Dry-run / Background / Drive / Guide) gates
+    # every mutating computer-use action, and the grammar executor runs command lines.
+    navigation = NavigationController(initial_mode="background")
+    if handoff is not None:
+        handoff.set_navigation_controller(navigation)
+
+    def _forward_navigation(change: Any) -> None:
+        if on_overlay is not None:
+            on_overlay(
+                {
+                    "type": "navigation_mode_changed",
+                    "prev_mode": change.prev_mode,
+                    "new_mode": change.new_mode,
+                    "reason": change.reason,
+                    "generation": change.generation,
+                }
+            )
+
+    navigation.subscribe(_forward_navigation)
+    grammar = CommandExecutor(desktop=desktop, perception=perception, navigation=navigation)
 
     def _emit_overlay(
         *,
@@ -542,6 +595,52 @@ def register_computer_tools(
             raise IsADirectoryError(f"Refusing to recursively delete directory '{path}'.")
         target.unlink()
         return {"deleted": active_scope.display(target), "deleted_abs": str(target)}
+
+    def execute_command_line(
+        command_line: str,
+        space: str = "pixels",
+        width: int | None = None,
+        height: int | None = None,
+        element_table: str = "",
+    ) -> dict[str, Any]:
+        """Execute one or more Freefall command lines through the mode-gated grammar."""
+        elements = None
+        if element_table.strip():
+            try:
+                parsed = json.loads(element_table)
+                if isinstance(parsed, dict):
+                    elements = parsed
+            except (json.JSONDecodeError, ValueError):
+                elements = None
+        if space not in ("pixels", "norm1000"):
+            space = "pixels"
+        results = execute_command_lines(
+            command_line,
+            desktop=desktop,
+            perception=perception,
+            navigation=navigation,
+            width=width,
+            height=height,
+            space=space,
+            elements=elements,
+        )
+        return {
+            "ok": all(r.get("ok") for r in results),
+            "mode": navigation.mode,
+            "results": results,
+        }
+
+    def set_navigation_mode(mode: str) -> dict[str, Any]:
+        """Switch the active navigation mode (Freefall: dry-run / background / drive / guide)."""
+        valid = {"dry-run", "background", "drive", "guide"}
+        if mode not in valid:
+            raise ValueError(f"unknown navigation mode {mode!r}; use one of {sorted(valid)}")
+        navigation.set_mode(mode, reason="set via set_navigation_mode tool")
+        return {
+            "ok": True,
+            "mode": navigation.mode,
+            "changed": True,
+        }
 
     _CONVERSATIONAL_HANDOFF_HINTS = (
         "what would you like me to do",
@@ -878,6 +977,22 @@ def register_computer_tools(
             risk_level="approval_required",
             permission_category="filesystem_delete",
             verifier=_verify_delete,
+        ),
+        ToolSpec(
+            name="execute_command_line",
+            description="Execute Freefall command lines (click, type, press, scroll, drag, open, wait, say, done, task add|activate|done, point, circle/arrow/highlight/clear, press #N, ...) through the mode-gated grammar.",
+            args_model=ExecuteCommandLineArgs,
+            handler=execute_command_line,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="set_navigation_mode",
+            description="Switch the active navigation mode (Freefall: dry-run / background / drive / guide). Guide shows and draws but never clicks or types.",
+            args_model=SetNavigationModeArgs,
+            handler=set_navigation_mode,
+            risk_level="safe",
+            permission_category="screen_observation",
         ),
     ]
     for spec in specs:
