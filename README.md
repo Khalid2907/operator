@@ -6,16 +6,16 @@
   <img alt="Rivo — Local macOS Computer-Use AI Agent" src="assets/brand/rivo-wordmark-dark.svg" width="420">
 </picture>
 
-**A 100% local, voice-controlled macOS computer-use AI agent.**  
-Always-on **"Hey Rivo"** background wake · SkyDive-style screen handoff · Native Swift Accessibility & Vision OCR · Local Qwen 3.5 via Ollama.
+**A local-first, model-flexible, voice-controlled macOS autonomous computer-use AI agent.**  
+Closed-loop Computer Use Engine · Durable TaskGraph & Idempotent Resume · Verified Gmail & Calendar OAuth · Bilingual Voice Coordinator · Local Qwen 3.5 via Ollama.
 
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Python 3.14+](https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Swift Native](https://img.shields.io/badge/Swift-AX%20%C2%B7%20Vision%20%C2%B7%20Speech-F05138?logo=swift&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Ollama Qwen 3.5](https://img.shields.io/badge/Ollama-Qwen%203.5%20(2B%2F4B%2F9B)-111827)](https://ollama.com)
-[![Tests](https://img.shields.io/badge/Tests-84%20passing-10B981)](tests/)
-[![Pyright](https://img.shields.io/badge/Pyright-0%20errors-3B82F6)](pyrightconfig.json)
-[![Local Only](https://img.shields.io/badge/Privacy-100%25%20Local-6366F1)](#security--privacy-by-design)
+[![Tests](https://img.shields.io/badge/Tests-223%20passing-10B981)](tests/)
+[![Tools](https://img.shields.io/badge/Tools-92%20routed-3B82F6)](docs/RIVO_MASTER_ARCHITECTURE.md)
+[![Local First](https://img.shields.io/badge/Privacy-Local%20First-6366F1)](#security--privacy-by-design)
 
 </div>
 
@@ -36,7 +36,8 @@ Zero cloud API keys. Zero subscription fees. Designed from the ground up to run 
 | **Background Menu-Bar Mode & Always-On Voice Wake** | Closes silently to the macOS menu bar while an energy-gated on-device Apple Speech daemon (`rivo-speech wake`) listens for **"Hey Rivo"** / **"Rivo"** / **"يا ريفو"** with 14-buffer pre-roll audio, 45 s auto-rotation, echo rejection, and an optional macOS LaunchAgent login toggle. |
 | **SkyDive-Style Voice & Screen Handoff** | Seamless Human ↔ Agent screen control with a click-through full-screen glowing control border (auto-paused during screenshots), animated target rings (`click_on_screen` / `annotate_screen`), automatic physical mouse takeover detection, **Take Over** / **Hand Back** HUD buttons, and live mid-action voice steering. |
 | **Native macOS Swift Control (`rivo-computer`)** | Zero-dependency compiled Swift helper covering Accessibility tree inspection (`AXManualAccessibility` for Electron/Chromium apps like Chrome, Discord, VS Code, Notion), Retina-scaled Apple Vision OCR, Carbon TIS layout-aware shortcuts (works while typing in Arabic), private-state `CGEvent` injection, and `multiline_safe` (`Shift+Return`) chat typing. |
-| **4B-Optimized Agent Engine** | Dynamic intent-based `ToolRouter` (`58 → 4–12` tools per turn + `discover_tools`), single-system-message folding for Qwen 3.5, XML-safe inference profiles (`repeat_penalty=1.0`), progressive `SKILL.md` playbooks (`read_skill`), period-2/3 ping-pong & spam loop guards, plain-text tool-call repair, and a `~50–200 ms` zero-LLM fast-path. |
+| **4B-Optimized Durable Agent Engine** | Dynamic intent-based `ToolRouter` (`92 → ≤14` tools per turn, `-83.3%` schema bytes + cached schemas + `discover_tools`), validated `TaskGraph` DAG with honest completion gate, `ActionReceipt` verification, `SideEffectLedger` idempotent resume, `ModelProvider` abstraction, budgets (steps/deadline/tokens/retries), and a `~50–200 ms` zero-LLM fast-path. |
+| **Verified Gmail & Calendar Integrations** | Official OAuth 2.0 PKCE loopback connector (`app/integrations/`, zero Google SDK), 0600 vault token store, minimum scopes (`gmail.readonly` + `gmail.compose`, opt-in `calendar.events`), RFC 2047 UTF-8/Arabic MIME decoding, digest-bound approval previews with inline/voice draft revision, and post-send `SENT` verification. |
 | **Structured Memory, Personal Voice & Local RAG** | SQLite WAL task audit logs, query-scoped bilingual English/Arabic structured memory retrieval, local **Personal Voice Engine** (`app/personal_voice/` — ChatGPT export ingestion, FTS5 style retrieval, ChatML SFT/LoRA JSONL export, and personalized `rivo-personal` Ollama model builder), and local document RAG search. |
 | **Defense-in-Depth Security & Privacy** | Out-of-repo `~/.rivo-private/` vault (`chmod 700/600`), automated Git `pre-commit` & `pre-push` privacy hooks, per-call random-nonce prompt-injection fencing, web turn-taint escalation, semantic UI risk gates (`Delete`/`Send`/`Buy`/`Pay`/`Cmd+Q`), value-based secret redaction, and persistent local code signing so macOS TCC permissions survive rebuilds. |
 
@@ -74,7 +75,7 @@ flowchart TD
     User --> FastPath["Zero-LLM Fast-Path<br/>Clock · Readiness · Single-App Focus (~50–200 ms)"]
     Wake --> FastPath
     FastPath -- "Complex / Multi-Step" --> Orch["Orchestrator<br/>Single-System Folding · ConversationBuffer · Replanner"]
-    Orch --> Router["ToolRouter (58 → 4–12 tools)<br/>+ discover_tools + SKILL.md Playbooks"]
+    Orch --> Router["ToolRouter (92 → ≤14 tools)<br/>+ discover_tools + SKILL.md Playbooks"]
     Orch --> LLM["OllamaClient (Local Qwen 3.5)<br/>XML-Safe Profiles · /think Scrub · JSON Repair"]
     Orch --> Guards["Safety & Reliability Layer<br/>PermissionChecker · Turn Taint · Nonce Fencing<br/>Semantic UI Gates · SecretRedactor · Loop/Timeout Guards"]
     Guards --> Native["rivo-computer (Swift)<br/>AX Tree · Vision OCR · Carbon TIS · CGEvent"]
@@ -92,12 +93,11 @@ All measurements recorded locally on **Apple MacBook Air M5 (16 GB unified RAM, 
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| **Prompt Token Reduction** | **`-79.9%`** (`6,521 → 1,311` avg tok/turn) | Dynamic `ToolRouter` vs. sending all tool schemas |
+| **Schema Payload Reduction** | **`-83.3%`** (`44,265 → 7,373` avg bytes; `92 → 14` tools) | Cached dynamic `ToolRouter` (`0.021 ms` median routing) |
 | **Single-Turn Inference Latency** | **`4.31×` faster** (`6,760 ms → 1,570 ms`) | On `qwen3.5:4b` with `repeat_penalty=1.0` |
 | **Zero-LLM Fast-Path Latency** | **`~50–200 ms`** (`0` tokens) | Time/date, permission readiness check, single-app focus |
-| **Offline Unit Test Suite** | **`84 / 84` passing** (`~1.8 s`) | Core, browser, desktop, voice, wake, handoff, personal voice, memory, security |
-| **Evaluation Scorecard** | **`7 / 7` (`100%`)** | `100%` completion, `100%` tool selection, **`0` unauthorized actions** |
-| **Static Type Checking** | **`0 errors, 0 warnings`** | Verified with `npx pyright` |
+| **Offline Automated Test Suite** | **`223 / 223` passing** (`~14.5 s`) | Core, computer-use engine, Gmail/Calendar OAuth, durable task graph, voice coordinator, memory, UI, final acceptance |
+| **Offline Peak RSS (Runtime + Bench)** | **`66.83 MB`** (`29.84 ms` warm startup) | Reproducible via `scripts/benchmark_transformation.py` |
 
 ---
 
@@ -181,23 +181,22 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 
 ---
 
-## Registered Tools (60)
+## Registered Tools (92)
 
 <details>
-<summary><strong>Click to expand all 60 tools across 10 categories</strong></summary>
+<summary><strong>Click to expand tool categories (92 registered tools; ≤14 dynamically routed per turn)</strong></summary>
 
 | Category | Tools | Default Autonomy Policy |
 | --- | --- | --- |
-| **System, Discovery & Skills (7)** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows`, `discover_tools`, `read_skill` | Safe (`screen_observation`) |
-| **Perception, Guidance & Handoff (8)** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `ground_ui_target`, `annotate_screen`, `request_human_handoff`, `inspect_accessibility_tree`, `find_ui_element` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
+| **System, Discovery & Skills (8)** | `get_system_info`, `check_computer_permissions`, `list_applications`, `get_active_window`, `list_windows`, `get_app_profile`, `discover_tools`, `read_skill` | Safe (`screen_observation`) |
+| **Perception, Guidance & Handoff (9)** | `capture_screen`, `ocr_screenshot`, `analyze_screen`, `ground_ui_target`, `annotate_screen`, `request_human_handoff`, `inspect_accessibility_tree`, `find_ui_element`, `set_navigation_mode` | Safe (`screen_observation` / `accessibility`; respects macOS TCC) |
 | **Desktop Control (9)** | `focus_window`, `open_application`, `open_browser_tab`, `open_url`, `get_active_app`, `list_running_apps`, `take_screenshot`, `send_notification`, `set_clipboard` | Safe (`app_launch` / `screen_observation`; fixed argv, no shell) |
-| **Direct Input & Screen Clicking (7)** | `click_on_screen`, `click_element`, `click_coordinates`, `type_text`, `press_key`, `press_shortcut`, `scroll` | Ask in `balanced`/`assisted`; auto in `autonomous` (high-impact targets always ask) |
-| **Isolated Web Research (7)** | `browser_navigate`, `browser_search`, `browser_click`, `browser_read_page`, `browser_screenshot`, `fetch_webpage`, `extract_links` | Safe (`browser_interaction`; ephemeral Chrome CDP/Playwright, SSRF-guarded, nonce-fenced) |
-| **Browser Form Input (1)** | `browser_fill` | Approval required (`input_control`; submit always asks) |
-| **Workspace Filesystem & Index (8)** | `list_directory`, `read_file`, `search_files`, `create_directory`, `create_file`, `copy_file`, `filesystem_index_scan`, `filesystem_search_index` | Safe (`filesystem_read` / `filesystem_write`; sandboxed to `workspace/`, sensitive dirs excluded) |
-| **Filesystem Move / Delete (2)** | `move_file`, `delete_file` | Approval required (`filesystem_delete` always asks by default) |
+| **Direct Input & Screen Clicking (8)** | `click_on_screen`, `click_element`, `click_coordinates`, `type_text`, `press_key`, `press_shortcut`, `scroll`, `execute_command_line` | Closed-loop `ComputerUseEngine`; ask in `balanced`/`assisted`; semantic risks always ask |
+| **Browser Intelligence v2 (13)** | `browser_navigate`, `browser_search`, `browser_click`, `browser_fill`, `browser_scroll`, `browser_tabs`, `browser_read_page`, `browser_screenshot`, `browser_wait_for`, `browser_semantic_snapshot`, `browser_auth_check`, `browser_upload_file`, `browser_download_file`, plus `fetch_webpage`, `extract_links` | Ephemeral Playwright/Chrome CDP, SSRF-guarded, nonce-fenced; submits & uploads always ask |
+| **Gmail & Google Calendar (13)** | `gmail_status`, `gmail_connect`, `gmail_disconnect`, `gmail_search_threads`, `gmail_read_thread`, `gmail_list_drafts`, `gmail_create_draft`, `gmail_create_reply_draft`, `gmail_update_draft`, `gmail_send_draft`, `calendar_status`, `calendar_list_events`, `calendar_create_event` | Official OAuth PKCE REST API; `gmail_send_draft`, `gmail_disconnect` & `calendar_create_event` always require explicit approval with full preview + post-action verification |
+| **Workspace Filesystem, Organization & Index (15)** | `inspect_directory`, `list_directory`, `read_file`, `search_files`, `find_duplicate_files`, `create_directory`, `create_file`, `copy_file`, `move_file`, `rename_file`, `delete_file`, `plan_directory_organization`, `execute_directory_organization`, `rollback_organization`, `filesystem_index_scan`, `filesystem_search_index` | Scoped `FileScope` + SHA-256 transactions + rollback; deletions always ask |
 | **macOS Network (3)** | `ping_host`, `get_network_info`, `scan_wifi_networks` | Safe (fixed argv, no arbitrary shell) |
-| **Memory, Personal Voice & Local RAG (8)** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory`, `search_past_conversations`, `get_personal_voice_profile`, `index_workspace_documents`, `search_knowledge_base` | Safe (local SQLite WAL + FTS5 + bilingual retriever in `~/.rivo-private/`) |
+| **Memory, Personal Voice & Local RAG (10)** | `save_memory`, `recall_memory`, `list_memories`, `save_structured_memory`, `audit_personal_memories`, `get_factual_profile`, `search_past_conversations`, `get_personal_voice_profile`, `index_workspace_documents`, `search_knowledge_base` | Safe (local SQLite + Schema v2 provenance + verified-outcome hook in `~/.rivo-private/`) |
 
 </details>
 
@@ -206,14 +205,14 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 ## Running Tests & Quality Checks
 
 ```bash
-# Static type check (0 errors)
-npx --yes pyright
+# Full automated test suite (223 tests, including end-to-end acceptance)
+QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/ -q
 
-# Offline unit test suite (84 tests)
-.venv/bin/python -m unittest discover -s tests -p "test_*.py" -v
+# Reproducible deterministic transformation benchmark
+.venv/bin/python scripts/benchmark_transformation.py --out docs/benchmarks/transformation_benchmark.json
 
-# Agent evaluation scorecard (7 benchmark scenarios)
-.venv/bin/python -m tests.eval_suite
+# Bytecode compile check
+.venv/bin/python -m compileall -q app tests scripts
 ```
 
 ---
@@ -223,33 +222,37 @@ npx --yes pyright
 ```text
 rivo/
 ├── app/
-│   ├── agent/         # Orchestrator, Planner, ConversationBuffer, MemoryManager
-│   ├── computer/      # Native Swift helper (rivo_computer.swift), Perception, CDP, Handoff, Controllers
-│   ├── llm/           # OllamaClient, Qwen-safe InferenceProfiles, Prompts, Pydantic schemas
-│   ├── memory/        # Structured PersonalMemoryStore & bilingual MemoryRetriever
+│   ├── agent/         # Orchestrator, TaskGraph runtime, ActionReceipt, TraceRecorder, Planner, MemoryManager
+│   ├── computer/      # ComputerUseEngine, CompatibilityRegistry, Native Swift helper, Perception, CDP, Handoff
+│   ├── fs/            # Scoped FileScope, Classifier, Organizer, SHA-256 Transactions & Rollback
+│   ├── integrations/  # Google OAuth 2.0 PKCE loopback, 0600 CredentialStore, Gmail REST v1, Calendar REST v3
+│   ├── llm/           # ModelProvider/OllamaProvider, RAM-aware ModelRouter, Profiles, Schemas
+│   ├── memory/        # Schema v2 PersonalMemoryStore, MemoryRetriever & VerifiedOutcomeMemoryHook
 │   ├── personal_voice/# Local Personal Voice Engine, ChatGPT export importer, SFT/LoRA exporter & Modelfile builder
 │   ├── rag/           # Local embeddings, chunking & SQLite KnowledgeBase
-│   ├── security/      # PermissionChecker, untrusted nonce fencing, SecretRedactor, PrivateVault
+│   ├── security/      # PermissionChecker, Capabilities & Previews, Untrusted Nonce Fencing, Redactor, PrivateVault
 │   ├── skills/        # Progressive-disclosure SKILL.md loader + read_skill tool
-│   ├── storage/       # SQLite TaskStore with token & latency telemetry
-│   ├── tools/         # ToolRegistry (bounded timeouts), ToolRouter & 58 tool registrations
-│   ├── ui/            # PySide6 Obsidian Control Center, RivoTokens theme, FloatingVoiceHUD, ScreenOverlayHUD
-│   ├── voice/         # Native Swift rivo-speech (STT + wake), WakeWordDaemon, TTS, Fast-Path
+│   ├── storage/       # SQLite TaskStore (tasks, task_steps, tool_events, side_effect_ledger, task_traces, conversations)
+│   ├── tools/         # ToolRegistry (cached schemas + timeouts), ToolRouter & 92 tool registrations
+│   ├── ui/            # PySide6 Desktop Control Center, IntegrationsView, Structured Approval Banner, HUD & Overlay
+│   ├── voice/         # VoiceSessionCoordinator, VoicePersonality, 11-state FSM, WakeWordDaemon, Longform, TTS
 │   └── main.py        # Unified CLI, --ui, --hud & --background entry point
 ├── assets/brand/      # Master vector SVGs (mark, app tile, light/dark wordmarks) & compiled Rivo.icns
 ├── skills/            # Bundled progressive SKILL.md playbooks
-├── scripts/           # App builder, persistent local code signing, Git privacy hooks, personal voice trainer
-├── tests/             # 84 offline unit tests + 7-case evaluation scorecard
-└── docs/              # Engineering log, computer-use audit & reference research reports
+├── scripts/           # Benchmarks, app builder, persistent local code signing, Git privacy hooks, personal voice trainer
+├── tests/             # 223 automated tests including Phase 1–9 & end-to-end final acceptance
+└── docs/              # Architecture, security, integration, voice, UI, benchmark & limitation deliverables
 ```
 
 ---
 
-## Engineering & Research Documentation
+## Engineering & Transformation Documentation
 
-- **[Brand Identity & Visual System](docs/BRAND_IDENTITY.md)** — geometric monogram mark, 4-tier obsidian design tokens, semantic states & icon specs
-- **[Engineering Log](docs/ENGINEERING_LOG.md)** — chronological architecture decisions, empirical bug fixes, and release history
-- **[Reference Projects Analysis](docs/research/REFERENCES_ANALYSIS.md)** — source-code comparative analysis (Freefall, OpenClaw, OpenUltron) and integration matrix
-- **[SkyDive Handoff Architecture](docs/computer_use/SKYDIVE_HANDOFF_ARCHITECTURE.md)** — local voice & screen handoff design
-- **[Computer-Use Architecture](docs/computer_use/COMPUTER_USE_ARCHITECTURE.md)** & **[Permission & Security Audit](docs/computer_use/PERMISSION_AND_SECURITY_AUDIT.md)**
-- **[First Contact Execution Report](docs/computer_use/FIRST_CONTACT_EXECUTION_REPORT.md)** — real Apple M5 host reconnaissance and Qwen 3.5 (2B/4B/9B) vision benchmarks
+- **[Master Architecture](docs/RIVO_MASTER_ARCHITECTURE.md)** & **[Implementation Log](docs/RIVO_IMPLEMENTATION_LOG.md)**
+- **[Computer Use Engine](docs/RIVO_COMPUTER_USE_ENGINE.md)** & **[Browser Automation](docs/RIVO_BROWSER_AUTOMATION.md)**
+- **[Agent Orchestration](docs/RIVO_AGENT_ORCHESTRATION.md)** & **[Model Routing](docs/RIVO_MODEL_ROUTING.md)**
+- **[Email & Calendar Integration](docs/RIVO_EMAIL_INTEGRATION.md)** & **[Voice Architecture](docs/RIVO_VOICE_ARCHITECTURE.md)**
+- **[Memory Integration](docs/RIVO_MEMORY_INTEGRATION.md)** & **[Product Design System](docs/RIVO_PRODUCT_DESIGN_SYSTEM.md)**
+- **[Security & Permissions](docs/RIVO_SECURITY_AND_PERMISSIONS.md)** & **[Known Limitations](docs/RIVO_KNOWN_LIMITATIONS.md)**
+- **[Performance Report](docs/RIVO_PERFORMANCE_REPORT.md)** & **[Benchmark Report](docs/RIVO_BENCHMARK_REPORT.md)**
+- **[System Audit](docs/RIVO_SYSTEM_AUDIT.md)**, **[Reference Research](docs/RIVO_REFERENCE_RESEARCH.md)**, **[Architecture Assessment](docs/RIVO_ARCHITECTURE_ASSESSMENT.md)**, **[Technology Decisions](docs/RIVO_TECHNOLOGY_DECISIONS.md)** & **[Roadmap](docs/RIVO_TRANSFORMATION_ROADMAP.md)**
