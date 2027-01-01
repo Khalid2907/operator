@@ -116,6 +116,66 @@ class TaskStore:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                step_id TEXT NOT NULL,
+                step_number INTEGER NOT NULL,
+                objective TEXT NOT NULL,
+                tool TEXT NOT NULL DEFAULT 'none',
+                dependencies_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                evidence TEXT NOT NULL DEFAULT '',
+                receipt_json TEXT,
+                updated_at TEXT NOT NULL,
+                UNIQUE(task_id, step_id),
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS side_effect_ledger (
+                idem_key TEXT PRIMARY KEY,
+                scope_id TEXT NOT NULL,
+                task_id INTEGER,
+                step_id TEXT NOT NULL DEFAULT '',
+                tool_name TEXT NOT NULL,
+                args_digest TEXT NOT NULL,
+                status TEXT NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0,
+                evidence TEXT NOT NULL DEFAULT '',
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_traces (
+                task_id INTEGER PRIMARY KEY,
+                trace_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tool_events_task_id ON tool_events(task_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_steps_task_id ON task_steps(task_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_side_effect_scope ON side_effect_ledger(scope_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conv_messages_cid ON conversation_messages(conversation_id)"
+        )
         self._conn.commit()
 
     def start_task(
@@ -225,14 +285,228 @@ class TaskStore:
         rows = self._conn.execute(
             """
             SELECT id, task_id, step_number, tool_name, arguments_json,
-                   risk_level, decision, ok, result_json, duration_ms, created_at
+                   risk_level, decision, ok, result_json, duration_ms, receipt_json, created_at
             FROM tool_events
             WHERE task_id = ?
             ORDER BY id ASC
             """,
             (task_id,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            raw_r = d.get("receipt_json")
+            if raw_r:
+                try:
+                    d["receipt"] = json.loads(raw_r)
+                except Exception:
+                    d["receipt"] = None
+            else:
+                d["receipt"] = None
+            out.append(d)
+        return out
+
+    # --- Durable Task Steps, Side-Effect Ledger & Traces ---
+
+    def upsert_task_steps(self, task_id: int, steps: list[dict[str, Any]]) -> None:
+        now = _utc_now_iso()
+        for s in steps:
+            receipts = s.get("receipts") or []
+            last_receipt = receipts[-1] if receipts else None
+            self._conn.execute(
+                """
+                INSERT INTO task_steps (
+                    task_id, step_id, step_number, objective, tool, dependencies_json,
+                    status, attempts, evidence, receipt_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id, step_id) DO UPDATE SET
+                    status = excluded.status,
+                    attempts = excluded.attempts,
+                    evidence = excluded.evidence,
+                    receipt_json = excluded.receipt_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    task_id,
+                    str(s.get("step_id") or f"s{s.get('step_number', 0)}"),
+                    int(s.get("step_number") or 0),
+                    str(s.get("objective") or s.get("action") or ""),
+                    str(s.get("tool") or "none"),
+                    json.dumps(s.get("dependencies") or [], ensure_ascii=False),
+                    str(s.get("status") or "pending"),
+                    int(s.get("attempts") or 0),
+                    str(s.get("evidence") or ""),
+                    json.dumps(last_receipt, ensure_ascii=False, default=str) if last_receipt else None,
+                    now,
+                ),
+            )
+        self._conn.commit()
+
+    def get_task_steps(self, task_id: int) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT step_id, step_number, objective, tool, dependencies_json,
+                   status, attempts, evidence, receipt_json, updated_at
+            FROM task_steps
+            WHERE task_id = ?
+            ORDER BY step_number ASC, id ASC
+            """,
+            (task_id,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["dependencies"] = json.loads(d.pop("dependencies_json") or "[]")
+            raw_r = d.pop("receipt_json", None)
+            d["receipt"] = json.loads(raw_r) if raw_r else None
+            out.append(d)
+        return out
+
+    def record_side_effect(
+        self,
+        *,
+        idem_key: str,
+        scope_id: str,
+        task_id: int | None,
+        step_id: str,
+        tool_name: str,
+        args_digest: str,
+        status: str,
+        verified: bool = False,
+        evidence: str = "",
+        result: Any = None,
+    ) -> None:
+        now = _utc_now_iso()
+        self._conn.execute(
+            """
+            INSERT INTO side_effect_ledger (
+                idem_key, scope_id, task_id, step_id, tool_name, args_digest,
+                status, verified, evidence, result_json, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(idem_key) DO UPDATE SET
+                task_id = COALESCE(excluded.task_id, side_effect_ledger.task_id),
+                status = excluded.status,
+                verified = excluded.verified,
+                evidence = excluded.evidence,
+                result_json = excluded.result_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                idem_key,
+                scope_id,
+                task_id,
+                step_id,
+                tool_name,
+                args_digest,
+                status,
+                1 if verified else 0,
+                evidence[:600],
+                json.dumps(result, ensure_ascii=False, default=str) if result is not None else None,
+                now,
+                now,
+            ),
+        )
+        self._conn.commit()
+
+    def get_side_effect(self, idem_key: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            """
+            SELECT idem_key, scope_id, task_id, step_id, tool_name, args_digest,
+                   status, verified, evidence, result_json, created_at, updated_at
+            FROM side_effect_ledger
+            WHERE idem_key = ?
+            """,
+            (idem_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["verified"] = bool(d["verified"])
+        raw = d.pop("result_json", None)
+        d["result"] = json.loads(raw) if raw else None
+        return d
+
+    def get_scope_side_effects(self, scope_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT idem_key, scope_id, task_id, step_id, tool_name, args_digest,
+                   status, verified, evidence, result_json, created_at, updated_at
+            FROM side_effect_ledger
+            WHERE scope_id = ?
+            ORDER BY created_at ASC
+            """,
+            (scope_id,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            d["verified"] = bool(d["verified"])
+            raw = d.pop("result_json", None)
+            d["result"] = json.loads(raw) if raw else None
+            out.append(d)
+        return out
+
+    def save_task_trace(self, task_id: int, trace_dict: dict[str, Any]) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO task_traces (task_id, trace_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                trace_json = excluded.trace_json,
+                updated_at = excluded.updated_at
+            """,
+            (task_id, json.dumps(trace_dict, ensure_ascii=False, default=str), _utc_now_iso()),
+        )
+        self._conn.commit()
+
+    def get_task_trace(self, task_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT trace_json FROM task_traces WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["trace_json"])
+
+    def get_metrics_summary(self, *, limit: int = 50) -> dict[str, Any]:
+        """Aggregate real execution metrics over recent SQLite task runs."""
+        rows = self._conn.execute(
+            """
+            SELECT status, total_steps, duration_ms, prompt_tokens, eval_tokens, tools_routed, tools_total
+            FROM tasks
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        if not rows:
+            return {"task_count": 0, "status_counts": {}, "avg_duration_ms": 0.0, "avg_steps": 0.0}
+        status_counts: dict[str, int] = {}
+        durs: list[int] = []
+        steps: list[int] = []
+        p_toks = 0
+        e_toks = 0
+        for r in rows:
+            st = str(r["status"])
+            status_counts[st] = status_counts.get(st, 0) + 1
+            durs.append(int(r["duration_ms"] or 0))
+            steps.append(int(r["total_steps"] or 0))
+            p_toks += int(r["prompt_tokens"] or 0)
+            e_toks += int(r["eval_tokens"] or 0)
+        durs_sorted = sorted(durs)
+        mid = len(durs_sorted) // 2
+        median_ms = durs_sorted[mid] if len(durs_sorted) % 2 == 1 else (durs_sorted[mid - 1] + durs_sorted[mid]) / 2.0
+        return {
+            "task_count": len(rows),
+            "status_counts": status_counts,
+            "avg_duration_ms": round(sum(durs) / len(durs), 1),
+            "median_duration_ms": round(float(median_ms), 1),
+            "avg_steps": round(sum(steps) / len(steps), 2),
+            "total_prompt_tokens": p_toks,
+            "total_eval_tokens": e_toks,
+        }
 
     def save_checkpoint(
         self,

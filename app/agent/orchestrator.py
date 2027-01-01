@@ -10,6 +10,15 @@ from typing import Any, Protocol
 from app.agent.context import ConversationBuffer, compact_tool_outcome
 from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
+from app.agent.receipts import args_digest, build_receipt
+from app.agent.task_runtime import (
+    IDEMPOTENT_GUARD_CAPABILITIES,
+    StructuredTaskListOutcome,
+    TaskGraph,
+    TaskGraphError,
+    goal_scope_id,
+    make_idempotency_key,
+)
 from app.agent.trace import TraceRecorder
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
@@ -21,6 +30,7 @@ from app.llm.provider import ModelProvider, provider_for_client
 from app.llm.router import ModelRouter
 from app.llm.schemas import ExecutionPlan
 from app.personal_voice.engine import PersonalVoiceEngine
+from app.security.capabilities import infer_capabilities
 from app.security.permissions import PermissionChecker
 from app.security.redactor import SecretRedactor, get_default_redactor
 from app.security.untrusted import fence_tool_output_for_model, is_web_taint_source_tool
@@ -233,6 +243,7 @@ class Orchestrator:
         adaptive_think: bool | None = None,
         deadline_seconds: float | None = None,
         token_budget: int | None = None,
+        max_tool_retries: int = 3,
     ) -> None:
         self.client = client
         self.registry = registry
@@ -274,9 +285,14 @@ class Orchestrator:
             if token_budget is not None
             else (int(env_budget) if env_budget else 0)
         )
+        self.max_tool_retries = max(1, int(max_tool_retries))
         self.last_run_metrics: dict[str, Any] = {}
         self.last_trace: TraceRecorder | None = None
+        self.last_task_graph: TaskGraph | None = None
+        self.last_task_list_result: StructuredTaskListOutcome | None = None
         self._active_trace: TraceRecorder | None = None
+        self._resume_scope_id: str | None = None
+        self._resume_graph: TaskGraph | None = None
         self._cancel_event = threading.Event()
 
     def cancel_current_task(self, reason: str = "Cancelled by user") -> None:
@@ -361,7 +377,17 @@ class Orchestrator:
         cp = self.store.get_latest_resumable_checkpoint()
         if cp is None:
             return "There is no interrupted or paused task to resume."
-        self.session_state.restore_snapshot(cp.get("session_snapshot") or {})
+        snap = dict(cp.get("session_snapshot") or {})
+        self._resume_scope_id = str(snap.pop("_idempotency_scope", "") or "") or goal_scope_id(str(cp.get("goal") or ""))
+        raw_graph = snap.pop("_task_graph", None)
+        if isinstance(raw_graph, dict) and raw_graph.get("steps"):
+            try:
+                self._resume_graph = TaskGraph.from_dict(raw_graph)
+            except TaskGraphError:
+                self._resume_graph = None
+        else:
+            self._resume_graph = None
+        self.session_state.restore_snapshot(snap)
         prior_done = cp.get("completed_steps") or []
         prior_err = cp.get("last_error") or ""
         resume_prompt = (
@@ -372,6 +398,20 @@ class Orchestrator:
         )
         self.store.clear_checkpoint(int(cp["task_id"]))
         return self.run(resume_prompt)
+
+    def run_structured(self, goal: str) -> dict[str, Any]:
+        """Run a goal and return both the human answer and structured runtime evidence."""
+        self.last_task_list_result = None
+        answer = self.run(goal)
+        return {
+            "goal": goal,
+            "answer": answer,
+            "status": str(self.last_run_metrics.get("status") or "completed"),
+            "metrics": dict(self.last_run_metrics),
+            "task_graph": self.last_task_graph.to_dict() if self.last_task_graph is not None else None,
+            "task_list": self.last_task_list_result.to_dict() if self.last_task_list_result is not None else None,
+            "trace_summary": self.last_trace.summary() if self.last_trace is not None else None,
+        }
 
     def run(self, goal: str) -> str:
         """Execute a task, or a Freefall-style task list, with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER.
@@ -397,9 +437,10 @@ class Orchestrator:
         return self._run_one(goal)
 
     def _run_task_list(self, goal: str, task_list: TaskList) -> str:
-        """Run each task of a Freefall task list in order, one at a time."""
+        """Run each task of a Freefall task list in order, recording structured outcomes."""
         ran: list[tuple[str, str]] = []
         not_run: list[str] = []
+        per_task: list[dict[str, Any]] = []
         why = ""
         for i, text in enumerate(task_list.items):
             if self._cancel_event.is_set():
@@ -408,18 +449,45 @@ class Orchestrator:
                 break
             try:
                 answer = self._run_one(text)
-                ran.append((text, "done"))
+                run_status = str(self.last_run_metrics.get("status") or "completed")
+                item_outcome = "done" if run_status == "completed" else (
+                    "stopped" if run_status == "cancelled" else "failed"
+                )
+                ran.append((text, item_outcome))
+                per_task.append(
+                    {
+                        "index": i,
+                        "task": text,
+                        "status": item_outcome,
+                        "run_status": run_status,
+                        "answer": answer,
+                        "metrics": dict(self.last_run_metrics),
+                    }
+                )
                 self._emit(
                     {
                         "type": "task_list_step",
                         "index": i,
                         "task": text,
-                        "status": "done",
+                        "status": item_outcome,
                         "answer": answer,
                     }
                 )
+                if item_outcome != "done" and not task_list.keep_going:
+                    not_run = task_list.items[i + 1 :]
+                    why = "stopped" if item_outcome == "stopped" else f"task {i + 1} did not finish"
+                    break
             except Exception as exc:  # noqa: BLE001
                 ran.append((text, "failed"))
+                per_task.append(
+                    {
+                        "index": i,
+                        "task": text,
+                        "status": "failed",
+                        "run_status": "failed",
+                        "error": str(exc),
+                    }
+                )
                 self._emit(
                     {
                         "type": "task_list_step",
@@ -434,7 +502,16 @@ class Orchestrator:
                     why = f"task {i + 1} did not finish"
                     break
         result = ListResult(ran=ran, not_run=not_run, why=why)
-        return task_list_report(result, len(task_list.items))
+        summary_report = task_list_report(result, len(task_list.items))
+        self.last_task_list_result = StructuredTaskListOutcome(
+            total=len(task_list.items),
+            ok=result.ok,
+            why=why,
+            items=per_task,
+            not_run=list(not_run),
+            report=summary_report,
+        )
+        return summary_report
 
     def _run_one(self, goal: str) -> str:
         """Execute a single task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
@@ -458,10 +535,14 @@ class Orchestrator:
         total_tools = len(all_registered)
         extra_tools: set[str] = set()
         plan: ExecutionPlan | None = None
+        task_graph: TaskGraph | None = self._resume_graph
+        self._resume_graph = None
+        scope_id = self._resume_scope_id or goal_scope_id(goal)
+        self._resume_scope_id = None
         plan_json: str | None = None
         plan_categories: list[str] = []
 
-        if self.planner is not None and _needs_planning(goal):
+        if task_graph is None and self.planner is not None and _needs_planning(goal):
             try:
                 plan_model = self._select_model("planning", goal=goal, tools_attached=False)
                 plan = (
@@ -474,15 +555,33 @@ class Orchestrator:
                 for s in plan.steps:
                     if s.required_tool and s.required_tool in all_registered:
                         extra_tools.add(s.required_tool)
+                try:
+                    task_graph = TaskGraph.from_execution_plan(plan)
+                except TaskGraphError as gexc:
+                    self._emit({"type": "plan_error", "error": f"Invalid plan dependency graph: {gexc}"})
+                    task_graph = None
                 formatted_plan = self._format_plan(plan)
                 self._emit({"type": "plan", "plan": formatted_plan})
-                self._emit({"type": "plan_progress", **plan.progress_dict()})
+                self._emit(
+                    {
+                        "type": "plan_progress",
+                        **(task_graph.progress_dict() if task_graph is not None else plan.progress_dict()),
+                    }
+                )
                 print("\n[PLAN]")
                 print(formatted_plan)
                 print()
             except Exception as exc:
                 self._emit({"type": "plan_error", "error": str(exc)})
                 print(f"[PLAN] Skipped planning due to error: {exc}\n")
+        elif task_graph is not None:
+            plan_categories = [s.tool for s in task_graph.steps if s.tool != "none"]
+            for s in task_graph.steps:
+                if s.required_tool and s.required_tool in all_registered:
+                    extra_tools.add(s.required_tool)
+            self._emit({"type": "plan_progress", **task_graph.progress_dict()})
+
+        self.last_task_graph = task_graph
 
         routed_names = self.tool_router.route(
             goal,
@@ -499,6 +598,8 @@ class Orchestrator:
                 model=self.client.model,
                 plan_json=plan_json,
             )
+            if task_graph is not None:
+                self.store.upsert_task_steps(task_id, task_graph.to_dict()["steps"])
 
         if self.handoff is not None:
             self.handoff.begin_agent_control(goal)
@@ -581,6 +682,7 @@ class Orchestrator:
         consecutive_loop_blocks = 0
         recent_signatures: deque[str] = deque(maxlen=12)
         tool_name_counts: dict[str, int] = {}
+        tool_failure_counts: dict[str, int] = {}
         turn_tainted = False
         steps_used = 0
         replanned = False
@@ -588,6 +690,7 @@ class Orchestrator:
         recovery_attempts = 0
         verified_actions = 0
         failed_actions = 0
+        blocked_actions = 0
         unverified_actions = 0
         unverified_tools: list[str] = []
         last_error_text = ""
@@ -599,13 +702,18 @@ class Orchestrator:
         def _persist_checkpoint(status: str) -> None:
             if self.store is None or task_id is None:
                 return
+            snap = dict(self.session_state.summary())
+            snap["_idempotency_scope"] = scope_id
+            if task_graph is not None:
+                snap["_task_graph"] = task_graph.to_dict()
+                self.store.upsert_task_steps(task_id, task_graph.to_dict()["steps"])
             self.store.save_checkpoint(
                 task_id=task_id,
                 goal=goal,
                 status=status,
                 plan_json=plan.model_dump_json() if plan is not None else plan_json,
                 completed_steps=completed_summaries,
-                session_snapshot=self.session_state.summary(),
+                session_snapshot=snap,
                 last_error=last_error_text,
             )
 
@@ -667,6 +775,16 @@ class Orchestrator:
 
         def _finalize_answer(answer: str, *, status: str = "completed") -> str:
             elapsed = _elapsed_ms()
+            effective_status = status
+            graph_report = task_graph.completion_report() if task_graph is not None else None
+            if effective_status == "completed":
+                if graph_report is not None and not graph_report["can_complete"]:
+                    effective_status = str(graph_report["recommended_status"])
+                elif blocked_actions > 0 and verified_actions == 0:
+                    effective_status = "blocked"
+                elif unverified_actions > 0:
+                    effective_status = "partial"
+
             verification_warning = ""
             if unverified_actions:
                 names = ", ".join(dict.fromkeys(unverified_tools))
@@ -676,8 +794,28 @@ class Orchestrator:
                 )
                 if answer:
                     answer = f"{answer.rstrip()}\n\nVerification note: {verification_warning}"
-            all_verified = failed_actions == 0 and unverified_actions == 0
+            elif graph_report is not None and not graph_report["can_complete"] and effective_status in {"partial", "blocked"}:
+                rem = graph_report.get("remaining_steps") or []
+                blk = graph_report.get("blocked_steps") or []
+                fld = graph_report.get("failed_steps") or []
+                parts = []
+                if blk:
+                    parts.append(f"blocked={','.join(blk)}")
+                if fld:
+                    parts.append(f"failed={','.join(fld)}")
+                if rem:
+                    parts.append(f"remaining={','.join(rem)}")
+                if parts:
+                    verification_warning = f"Task ended {effective_status} ({'; '.join(parts)})."
+
+            all_verified = (
+                failed_actions == 0
+                and unverified_actions == 0
+                and (graph_report is None or bool(graph_report["can_complete"]))
+            )
+            self.last_task_graph = task_graph
             self.last_run_metrics = {
+                "status": effective_status,
                 "prompt_tokens": total_prompt_tokens,
                 "eval_tokens": total_eval_tokens,
                 "tokens_per_sec": last_tps,
@@ -689,8 +827,10 @@ class Orchestrator:
                 "verified_actions": verified_actions,
                 "unverified_actions": unverified_actions,
                 "failed_actions": failed_actions,
+                "blocked_actions": blocked_actions,
                 "all_verified": all_verified,
                 "recovery_attempts": recovery_attempts,
+                "task_graph_report": graph_report,
                 "model": self.model_router.last_choice.model if self.model_router else self.client.model,
             }
             self.conversation.add_turn(
@@ -704,9 +844,11 @@ class Orchestrator:
                 except Exception:
                     pass
             if self.store is not None and task_id is not None:
+                if task_graph is not None:
+                    self.store.upsert_task_steps(task_id, task_graph.to_dict()["steps"])
                 self.store.finish_task(
                     task_id=task_id,
-                    status=status,
+                    status=effective_status,
                     final_answer=self.redactor.redact_text(answer),
                     total_steps=steps_used,
                     duration_ms=elapsed,
@@ -715,27 +857,67 @@ class Orchestrator:
                     tools_routed=len(routed_names),
                     tools_total=total_tools,
                 )
-                if status == "completed":
+                if effective_status == "completed":
                     self.store.clear_checkpoint(task_id)
                 else:
-                    _persist_checkpoint(status)
+                    _persist_checkpoint(effective_status)
             self._emit(
                 {
                     "type": "verification",
+                    "status": effective_status,
                     "verified_actions": verified_actions,
                     "unverified_actions": unverified_actions,
                     "failed_actions": failed_actions,
+                    "blocked_actions": blocked_actions,
                     "recovery_attempts": recovery_attempts,
                     "all_verified": all_verified,
                     "warning": verification_warning,
                 }
             )
             self._emit({"type": "metrics", **self.last_run_metrics})
-            self._emit({"type": "answer", "content": answer, "steps": steps_used})
-            _finish_trace(status, answer, self.last_run_metrics)
+            self._emit({"type": "answer", "content": answer, "steps": steps_used, "status": effective_status})
+            _finish_trace(effective_status, answer, self.last_run_metrics)
+            if self.store is not None and task_id is not None:
+                try:
+                    self.store.save_task_trace(task_id, trace.to_dict())
+                except Exception:
+                    pass
             return answer
 
-        def _advance_plan_progress(tool_ok: bool, verified: bool) -> None:
+        def _advance_plan_progress(
+            tool_name: str,
+            outcome: dict[str, Any],
+            *,
+            matched_step_id: str | None = None,
+        ) -> None:
+            tool_ok = bool(outcome.get("ok"))
+            verified = bool(outcome.get("verified"))
+            ver_req = bool(outcome.get("verification_required"))
+            blocked = outcome.get("decision") in {"user_denied", "policy_blocked"} or outcome.get("error_type") in {
+                "os_permission_required",
+                "permission_denied",
+                "scope_denied",
+            }
+            if task_graph is not None:
+                target = (
+                    task_graph.get_step(matched_step_id)
+                    if matched_step_id
+                    else task_graph.match_step_for_tool(tool_name)
+                )
+                if target is not None:
+                    task_graph.record_step_outcome(
+                        target.step_id,
+                        ok=tool_ok,
+                        verified=verified,
+                        verification_required=ver_req,
+                        evidence=str(outcome.get("evidence") or outcome.get("error") or ""),
+                        receipt=outcome.get("receipt") if isinstance(outcome.get("receipt"), dict) else None,
+                        blocked=blocked,
+                    )
+                    if self.store is not None and task_id is not None:
+                        self.store.upsert_task_steps(task_id, task_graph.to_dict()["steps"])
+                    self._emit({"type": "plan_progress", **task_graph.progress_dict()})
+                return
             if plan is None:
                 return
             nxt = plan.next_pending_step()
@@ -858,13 +1040,14 @@ class Orchestrator:
                             _count_outcome(outcome, name)
                             ver_tag = " [verified]" if outcome.get("verified") else ""
                             completed_summaries.append(f"{name}{ver_tag}")
-                            _advance_plan_progress(True, bool(outcome.get("verified")))
+                            _advance_plan_progress(name, outcome)
                         else:
                             failed_actions += 1
+                            tool_failure_counts[name] = tool_failure_counts.get(name, 0) + 1
                             in_recovery = True
                             recovery_attempts += 1
                             last_error_text = str(outcome.get("error", ""))
-                            _advance_plan_progress(False, False)
+                            _advance_plan_progress(name, outcome)
                         redacted_outcome = self.redactor.redact_value(outcome)
                         self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": redacted_outcome})
                     elif (
@@ -872,9 +1055,14 @@ class Orchestrator:
                         or same_call_streak >= 3
                         or ping_pong_period is not None
                         or per_tool_cap_exceeded
+                        or tool_failure_counts.get(name, 0) >= self.max_tool_retries
                     ):
                         consecutive_loop_blocks += 1
-                        if per_tool_cap_exceeded:
+                        if tool_failure_counts.get(name, 0) >= self.max_tool_retries:
+                            reason_detail = (
+                                f"Tool '{name}' reached its per-tool retry limit ({self.max_tool_retries})."
+                            )
+                        elif per_tool_cap_exceeded:
                             reason_detail = f"Tool '{name}' was already called {read_cap} times in this turn."
                         elif ping_pong_period is not None:
                             reason_detail = f"Ping-pong oscillation cycle (period {ping_pong_period}) detected."
@@ -904,13 +1092,127 @@ class Orchestrator:
                         self._emit({"type": "tool_call", "step": step, "tool": name, "args": safe_args_for_ui})
                         print(f"[Step {step}] Tool call: {name}({safe_args_for_ui})")
 
-                        outcome = self.registry.execute(
-                            name,
-                            raw_args,
-                            self.permissions,
-                            turn_tainted=turn_tainted,
-                            cancel_event=self._cancel_event,
+                        matched_node = task_graph.match_step_for_tool(name) if task_graph is not None else None
+                        matched_step_id = matched_node.step_id if matched_node is not None else ""
+                        if matched_node is not None and task_graph is not None:
+                            task_graph.mark_in_progress(matched_node.step_id)
+
+                        spec_for_idem = self.registry.get_spec(name)
+                        call_caps = (
+                            set(spec_for_idem.capabilities)
+                            if (spec_for_idem is not None and spec_for_idem.capabilities)
+                            else set(
+                                infer_capabilities(
+                                    name,
+                                    raw_args,
+                                    spec_for_idem.permission_category if spec_for_idem else None,
+                                    read_only=spec_for_idem.read_only if spec_for_idem else False,
+                                )
+                            )
                         )
+                        is_guarded_side_effect = bool(
+                            self.store is not None and (call_caps & IDEMPOTENT_GUARD_CAPABILITIES)
+                        )
+                        idem_key = (
+                            make_idempotency_key(scope_id, matched_step_id, name, raw_args)
+                            if is_guarded_side_effect
+                            else ""
+                        )
+
+                        prior_effect = (
+                            self.store.get_side_effect(idem_key)
+                            if (is_guarded_side_effect and self.store is not None)
+                            else None
+                        )
+                        if prior_effect is not None and prior_effect["status"] == "confirmed":
+                            outcome = {
+                                "ok": True,
+                                "executed": False,
+                                "deduplicated": True,
+                                "verified": bool(prior_effect["verified"]),
+                                "verification_required": True,
+                                "result": prior_effect["result"],
+                                "evidence": (
+                                    f"Side-effect ledger prevented duplicate '{name}' on resume "
+                                    f"({prior_effect['evidence']})."
+                                ),
+                                "risk_level": spec_for_idem.risk_level if spec_for_idem else None,
+                                "decision": "idempotent_replay",
+                                "duration_ms": 0,
+                            }
+                            outcome["receipt"] = build_receipt(name, raw_args, outcome)
+                        elif prior_effect is not None and prior_effect["status"] == "unknown":
+                            outcome = {
+                                "ok": False,
+                                "executed": False,
+                                "verified": False,
+                                "verification_required": True,
+                                "error": (
+                                    f"Previous '{name}' attempt had an unknown outcome "
+                                    f"({prior_effect['evidence']}). Verify external state before retrying."
+                                ),
+                                "error_type": "outcome_unknown",
+                                "risk_level": spec_for_idem.risk_level if spec_for_idem else None,
+                                "decision": "idempotent_unknown_blocked",
+                                "duration_ms": 0,
+                            }
+                            outcome["receipt"] = build_receipt(name, raw_args, outcome)
+                        else:
+                            if is_guarded_side_effect and self.store is not None:
+                                self.store.record_side_effect(
+                                    idem_key=idem_key,
+                                    scope_id=scope_id,
+                                    task_id=task_id,
+                                    step_id=matched_step_id,
+                                    tool_name=name,
+                                    args_digest=args_digest(name, raw_args),
+                                    status="in_flight",
+                                )
+                            outcome = self.registry.execute(
+                                name,
+                                raw_args,
+                                self.permissions,
+                                turn_tainted=turn_tainted,
+                                cancel_event=self._cancel_event,
+                            )
+                            if is_guarded_side_effect and self.store is not None:
+                                if outcome.get("ok") and outcome.get("executed", True):
+                                    self.store.record_side_effect(
+                                        idem_key=idem_key,
+                                        scope_id=scope_id,
+                                        task_id=task_id,
+                                        step_id=matched_step_id,
+                                        tool_name=name,
+                                        args_digest=args_digest(name, raw_args),
+                                        status="confirmed" if outcome.get("verified") else "unknown",
+                                        verified=bool(outcome.get("verified")),
+                                        evidence=str(outcome.get("evidence") or ""),
+                                        result=self.redactor.redact_value(outcome.get("result")),
+                                    )
+                                elif outcome.get("error_type") == "outcome_unknown":
+                                    self.store.record_side_effect(
+                                        idem_key=idem_key,
+                                        scope_id=scope_id,
+                                        task_id=task_id,
+                                        step_id=matched_step_id,
+                                        tool_name=name,
+                                        args_digest=args_digest(name, raw_args),
+                                        status="unknown",
+                                        verified=False,
+                                        evidence=str(outcome.get("error") or ""),
+                                    )
+                                else:
+                                    self.store.record_side_effect(
+                                        idem_key=idem_key,
+                                        scope_id=scope_id,
+                                        task_id=task_id,
+                                        step_id=matched_step_id,
+                                        tool_name=name,
+                                        args_digest=args_digest(name, raw_args),
+                                        status="failed",
+                                        verified=False,
+                                        evidence=str(outcome.get("error") or ""),
+                                    )
                         status = "OK" if outcome.get("ok") else "ERROR"
                         self.session_state.record_tool_outcome(name, raw_args, outcome)
 
@@ -945,9 +1247,16 @@ class Orchestrator:
                             _count_outcome(outcome, name)
                             ver_tag = " [verified]" if outcome.get("verified") else ""
                             completed_summaries.append(f"{name}{ver_tag}")
-                            _advance_plan_progress(True, bool(outcome.get("verified")))
+                            _advance_plan_progress(name, outcome, matched_step_id=matched_step_id)
                         else:
                             failed_actions += 1
+                            tool_failure_counts[name] = tool_failure_counts.get(name, 0) + 1
+                            if outcome.get("decision") in {"user_denied", "policy_blocked"} or outcome.get("error_type") in {
+                                "os_permission_required",
+                                "permission_denied",
+                                "scope_denied",
+                            }:
+                                blocked_actions += 1
                             in_recovery = True
                             recovery_attempts += 1
                             err_type = str(outcome.get("error_type") or "tool_error")
@@ -964,7 +1273,7 @@ class Orchestrator:
                                     "hint": hint,
                                 }
                             )
-                            _advance_plan_progress(False, False)
+                            _advance_plan_progress(name, outcome, matched_step_id=matched_step_id)
 
                         redacted_outcome = self.redactor.redact_value(outcome)
                         self._emit({"type": "tool_result", "step": step, "tool": name, "outcome": redacted_outcome})
@@ -1051,9 +1360,18 @@ class Orchestrator:
                                 )
                             )
                             plan = revised
+                            try:
+                                task_graph = TaskGraph.from_execution_plan(revised)
+                            except TaskGraphError:
+                                task_graph = None
                             formatted_replan = self._format_plan(revised)
                             self._emit({"type": "plan", "plan": f"[REVISED]\n{formatted_replan}"})
-                            self._emit({"type": "plan_progress", **revised.progress_dict()})
+                            self._emit(
+                                {
+                                    "type": "plan_progress",
+                                    **(task_graph.progress_dict() if task_graph is not None else revised.progress_dict()),
+                                }
+                            )
                             messages.append(
                                 {
                                     "role": "user",
