@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_SWIFT_SOURCE = Path(__file__).resolve().parent / "native" / "rivo_computer.swift"
+_SWIFT_SOURCE = _PROJECT_ROOT / "native" / "macos" / "rivo_computer.swift"
 _DEFAULT_DEV_BIN = _PROJECT_ROOT / "data" / "bin" / "rivo-computer"
 
 

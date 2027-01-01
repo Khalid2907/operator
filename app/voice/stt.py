@@ -10,8 +10,9 @@ from typing import Any
 
 from app.voice.audio_pipeline import read_wav_pcm16
 
-SWIFT_SOURCE = Path(__file__).resolve().parent / "macos_speech.swift"
-DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "data" / "bin" / "rivo-speech"
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SWIFT_SOURCE = _PROJECT_ROOT / "native" / "macos" / "macos_speech.swift"
+DEFAULT_BINARY = _PROJECT_ROOT / "data" / "bin" / "rivo-speech"
 
 
 @dataclass(frozen=True)
