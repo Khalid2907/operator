@@ -7,6 +7,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
+from app.voice.bilingual import detect_language_profile
+
 _ECHO_WORD_RE = re.compile(r"[\w\u0600-\u06ff]+", re.UNICODE)
 
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
@@ -129,12 +131,14 @@ class VoiceSpeaker:
         *,
         enabled: bool = True,
         voice: str = "Samantha",
+        arabic_voice: str = "Majed",
         rate_wpm: int = 195,
         spawner: SaySpawner = _default_spawner,
         on_state_change: Callable[[bool], None] | None = None,
     ) -> None:
         self.enabled = enabled
         self.voice = voice
+        self.arabic_voice = arabic_voice
         self.rate_wpm = max(120, min(320, rate_wpm))
         self._spawner = spawner
         self._on_state_change = on_state_change
@@ -217,6 +221,7 @@ class VoiceSpeaker:
         *,
         enabled: bool | None = None,
         voice: str | None = None,
+        arabic_voice: str | None = None,
         rate_wpm: int | None = None,
     ) -> None:
         if enabled is not None:
@@ -225,6 +230,8 @@ class VoiceSpeaker:
                 self.stop()
         if voice is not None and _SAFE_VOICE_RE.match(voice.strip()):
             self.voice = voice.strip()
+        if arabic_voice is not None and _SAFE_VOICE_RE.match(arabic_voice.strip()):
+            self.arabic_voice = arabic_voice.strip()
         if rate_wpm is not None:
             self.rate_wpm = max(120, min(320, int(rate_wpm)))
 
@@ -281,8 +288,9 @@ class VoiceSpeaker:
 
     def _build_cmd(self, text: str) -> list[str]:
         cmd = ["say", "-r", str(self.rate_wpm)]
-        if self.voice and _SAFE_VOICE_RE.match(self.voice):
-            cmd.extend(["-v", self.voice])
+        chosen_voice = self.arabic_voice if detect_language_profile(text) == "ar-EG" and self.arabic_voice else self.voice
+        if chosen_voice and _SAFE_VOICE_RE.match(chosen_voice):
+            cmd.extend(["-v", chosen_voice])
         cmd.append(text)
         return cmd
 

@@ -6,6 +6,7 @@ from app.computer.controllers import DesktopController
 from app.computer.perception import PerceptionEngine
 from app.computer.system_info import discover_applications
 from app.security.permissions import PermissionChecker
+from app.voice.bilingual import normalize_bilingual_transcript
 
 # Common Apple on-device STT mishearings of Rivo and popular macOS app names.
 _TRANSCRIPT_FIXUPS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -87,8 +88,8 @@ _APP_ALIASES: dict[str, str] = {
 
 
 def normalize_voice_transcript(text: str) -> str:
-    """Fix common Apple STT phonetic mishearings of Rivo & app names before routing."""
-    out = (text or "").strip()
+    """Fix common English & Egyptian Arabic STT phonetic mishearings while preserving code-switching."""
+    out = normalize_bilingual_transcript(text)
     if not out:
         return ""
     for pattern, repl in _TRANSCRIPT_FIXUPS:

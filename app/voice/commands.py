@@ -1,12 +1,27 @@
+"""Voice commands, approvals, handoff control, and structured bilingual interruption parsing.
+
+Distinguishes:
+- Pure cancellation ("Stop", "Cancel that", "خلاص وقف")
+- Temporary pause / hold ("Wait", "استنى", "استنى، don't execute that yet")
+- Interrupt-and-pivot corrections ("Stop, change the plan", "No, do something else")
+- Normal commands that merely contain "stop" or "wait" as an object ("Stop the timer")
+"""
+
+from __future__ import annotations
+
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+from app.voice.bilingual import normalize_bilingual_transcript, strip_diacritics_and_normalize
 
 ApprovalDecision = Literal["approve", "deny"]
 HandoffVoiceCommand = Literal["takeover", "resume", "cancel"]
 SoundCue = Literal["start", "end", "click", "handoff", "approve", "error"]
+InterruptionKind = Literal["cancel", "pause", "correction", "none"]
 
 _APPROVE_WORDS = {
     "approve",
@@ -23,9 +38,9 @@ _APPROVE_WORDS = {
     "go ahead",
     "موافق",
     "ايوه",
-    "أيوة",
     "نعم",
     "تمام",
+    "ماشي",
 }
 
 _DENY_WORDS = {
@@ -42,45 +57,95 @@ _DENY_WORDS = {
     "don't",
     "لا",
     "الغاء",
-    "إلغاء",
     "ارفض",
     "توقف",
+    "بلاش",
 }
 
-_STOP_WORDS = {
+# Whole-utterance pure cancel / stop commands (English + Egyptian Arabic + MSA)
+_PURE_CANCEL_PHRASES = {
     "stop",
+    "stop it",
+    "stop now",
+    "stop that",
     "stop talking",
     "stop speaking",
+    "stop everything",
+    "stop task",
     "quiet",
     "be quiet",
     "silence",
     "shut up",
     "cancel",
+    "cancel that",
+    "cancel it",
+    "cancel task",
+    "abort",
+    "abort task",
+    "quit task",
     "never mind",
     "nevermind",
+    "forget it",
     "اسكت",
     "توقف",
+    "وقف",
+    "خلاص وقف",
+    "خلاص",
+    "وقف كل حاجه",
+    "الغاء",
+    "الغاء المهمه",
+    "الغي",
+    "الغي المهمه",
+    "بلاش",
     "بس",
 }
 
-_TAKEOVER_PHRASES = {
+# Whole-utterance or leading pause / wait directives (do not execute yet)
+_PURE_PAUSE_PHRASES = {
+    "wait",
+    "wait a second",
+    "wait a minute",
+    "hold on",
+    "pause",
+    "freeze",
     "take over",
     "takeover",
     "my turn",
     "let me",
     "i got it",
     "i'll take it",
-    "pause",
-    "hold on",
-    "wait",
     "give me control",
     "hand over",
-    "استنى",
     "استني",
-    "وقف",
+    "ثانيه",
+    "استني ثانيه",
+    "استني شويه",
     "انا هاخدها",
     "سيبها لي",
 }
+
+_HOLD_EXECUTION_RE = re.compile(
+    r"(?:don'?t\s+(?:execute|run|do|send|click)\s+(?:that|it)(?:\s+yet)?|"
+    r"ما\s*تنفذش|متنفذش|مش\s+دلوقتي)",
+    re.IGNORECASE,
+)
+
+# Leading interruption triggers that introduce a correction / new plan
+_CORRECTION_LEAD_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay|rivo|ريفو|يا\s+ريفو)\s*[,،.:\-]?\s*)?"
+    r"(stop|cancel(?:\s+that|\s+it)?|no|nope|wait|pause|hold\s+on|actually(?:\s+wait)?|"
+    r"never\s*mind|scratch\s+that|forget\s+that|"
+    r"لا|استني|وقف|خلاص\s+وقف|بلاش|استنى)"
+    r"(?:\s*[,،.:\-]+\s*|\s+)"
+    r"(.+?)\s*$",
+    re.IGNORECASE,
+)
+
+# Explicit cues that what follows a leading stop/wait is a task object, NOT an interruption
+_OBJECT_AFTER_STOP_RE = re.compile(
+    r"^(?:the|a|an|my|this|that|for|until|to)\s+\w+",
+    re.IGNORECASE,
+)
 
 _RESUME_PHRASES = {
     "continue",
@@ -96,17 +161,6 @@ _RESUME_PHRASES = {
     "كملي",
 }
 
-_CANCEL_PHRASES = {
-    "abort",
-    "cancel task",
-    "stop everything",
-    "stop task",
-    "quit task",
-    "الغي",
-    "إلغاء المهمة",
-    "وقف كل حاجة",
-}
-
 _SOUND_FILES: dict[SoundCue, str] = {
     "start": "/System/Library/Sounds/Tink.aiff",
     "end": "/System/Library/Sounds/Pop.aiff",
@@ -117,13 +171,95 @@ _SOUND_FILES: dict[SoundCue, str] = {
 }
 
 
+@dataclass(frozen=True)
+class InterruptionResult:
+    kind: InterruptionKind
+    matched_phrase: str = ""
+    replacement_command: str = ""
+
+
 def _normalize(text: str) -> str:
-    cleaned = re.sub(r"[^\w\s']", " ", text.lower()).strip()
+    folded = strip_diacritics_and_normalize(text)
+    cleaned = re.sub(r"[^A-Za-z0-9\u0621-\u064a\u0660-\u0669\s']", " ", folded).strip()
     return re.sub(r"\s+", " ", cleaned)
 
 
+def classify_interruption(text: str) -> InterruptionResult:
+    """Classify spoken utterance into cancel, pause, correction (with new instruction), or none.
+
+    Safely avoids false-cancelling normal tasks like "Stop the timer in ten minutes."
+    or "Wait for the file to finish downloading."
+    """
+    raw = normalize_bilingual_transcript(text)
+    if not raw:
+        return InterruptionResult("none")
+
+    norm = _normalize(raw)
+    if not norm:
+        return InterruptionResult("none")
+
+    # Strip optional leading & trailing polite/wake wrappers ("Hey Rivo, stop", "Pause please")
+    stripped_norm = re.sub(
+        r"^(?:(?:hey|ok|okay|please|rivo|ريفو|يا\s+ريفو|لو\s+سمحت|من\s+فضلك)\s+)+",
+        "",
+        norm,
+    ).strip()
+    stripped_norm = re.sub(
+        r"(?:\s+(?:please|now|right\s+now|لو\s+سمحت|من\s+فضلك))+$",
+        "",
+        stripped_norm,
+    ).strip()
+
+    # 1. Exact whole-utterance cancel or repeated cancel ("stop stop")
+    if stripped_norm in _PURE_CANCEL_PHRASES:
+        return InterruptionResult("cancel", matched_phrase=stripped_norm)
+    parts = stripped_norm.split()
+    if len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _PURE_CANCEL_PHRASES:
+        return InterruptionResult("cancel", matched_phrase=stripped_norm)
+
+    # 2. Exact whole-utterance pause / hold
+    if stripped_norm in _PURE_PAUSE_PHRASES:
+        return InterruptionResult("pause", matched_phrase=stripped_norm)
+
+    # 3. Leading directive + remainder: distinguish pause-hold, correction/pivot, or normal command
+    m = _CORRECTION_LEAD_RE.match(raw)
+    if m:
+        lead_raw = m.group(1).strip()
+        lead_norm = _normalize(lead_raw)
+        remainder_raw = m.group(2).strip().lstrip(",،.:;- ").strip()
+        remainder_norm = _normalize(remainder_raw)
+
+        if not remainder_norm:
+            if lead_norm in _PURE_PAUSE_PHRASES:
+                return InterruptionResult("pause", matched_phrase=lead_norm)
+            return InterruptionResult("cancel", matched_phrase=lead_norm)
+
+        # Check for pause-without-executing ("استنى، don't execute that yet" / "wait, don't run it")
+        if _HOLD_EXECUTION_RE.search(remainder_raw) or _HOLD_EXECUTION_RE.search(remainder_norm):
+            return InterruptionResult("pause", matched_phrase=lead_norm)
+
+        # Distinguish "Stop the timer" / "Wait for the download" (no punctuation pause + object preposition/article)
+        has_explicit_break = bool(re.search(r"[,،.:\-]", raw[: m.start(2)]))
+        if not has_explicit_break and lead_norm in {"stop", "wait"} and _OBJECT_AFTER_STOP_RE.match(remainder_norm):
+            return InterruptionResult("none")
+
+        # Pure cancel phrase with trailing "please" / "right now"
+        if remainder_norm in {"please", "now", "right now", "all", "everything", "دلوقتي", "بسرعه"}:
+            kind: InterruptionKind = "pause" if lead_norm in _PURE_PAUSE_PHRASES else "cancel"
+            return InterruptionResult(kind, matched_phrase=f"{lead_norm} {remainder_norm}")
+
+        # Otherwise this is an explicit correction / pivot ("Stop, change the plan" / "No, do something else")
+        return InterruptionResult(
+            "correction",
+            matched_phrase=lead_norm,
+            replacement_command=remainder_raw,
+        )
+
+    return InterruptionResult("none")
+
+
 def detect_approval_command(text: str) -> ApprovalDecision | None:
-    """Interpret short spoken approval/denial utterances (English & Arabic)."""
+    """Interpret short spoken approval/denial utterances (English & Egyptian Arabic)."""
     norm = _normalize(text)
     if not norm or len(norm.split()) > 5:
         return None
@@ -132,19 +268,16 @@ def detect_approval_command(text: str) -> ApprovalDecision | None:
     if norm in _DENY_WORDS:
         return "deny"
     words = set(norm.split())
-    if words & {"approve", "approved", "allow", "confirm", "yes", "yeah", "ok", "okay", "proceed", "موافق", "نعم", "تمام"}:
+    if words & {"approve", "approved", "allow", "confirm", "yes", "yeah", "ok", "okay", "proceed", "موافق", "نعم", "تمام", "ماشي"}:
         return "approve"
-    if words & {"deny", "denied", "reject", "cancel", "abort", "no", "nope", "stop", "ارفض", "لا"}:
+    if words & {"deny", "denied", "reject", "cancel", "abort", "no", "nope", "stop", "ارفض", "لا", "بلاش"}:
         return "deny"
     return None
 
 
 def detect_stop_command(text: str) -> bool:
-    """Detect brief spoken barge-in / stop commands."""
-    norm = _normalize(text)
-    if not norm or len(norm.split()) > 4:
-        return False
-    return norm in _STOP_WORDS or any(phrase in norm for phrase in _STOP_WORDS)
+    """Detect spoken pure stop/cancel barge-in commands (whole-utterance safe)."""
+    return classify_interruption(text).kind == "cancel"
 
 
 # Backwards-compatible helpers used by tests and UI
@@ -157,24 +290,16 @@ is_stop_command = detect_stop_command
 
 def detect_handoff_command(text: str) -> HandoffVoiceCommand | None:
     """Interpret SkyDive-style spoken handoff commands (take over, resume, cancel)."""
+    res = classify_interruption(text)
+    if res.kind == "cancel":
+        return "cancel"
+    if res.kind == "pause":
+        return "takeover"
     norm = _normalize(text)
     if not norm or len(norm.split()) > 6:
         return None
-    if norm in _CANCEL_PHRASES:
-        return "cancel"
-    if norm in _TAKEOVER_PHRASES:
-        return "takeover"
-    if norm in _RESUME_PHRASES:
+    if norm in _RESUME_PHRASES or any(phrase in norm for phrase in _RESUME_PHRASES):
         return "resume"
-    for phrase in _CANCEL_PHRASES:
-        if phrase in norm:
-            return "cancel"
-    for phrase in _TAKEOVER_PHRASES:
-        if phrase in norm:
-            return "takeover"
-    for phrase in _RESUME_PHRASES:
-        if phrase in norm:
-            return "resume"
     return None
 
 
