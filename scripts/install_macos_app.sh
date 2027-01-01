@@ -29,7 +29,7 @@ SPEECH_BIN="${MACOS_DIR}/rivo-speech"
 if [[ -f "${SPEECH_SRC}" ]]; then
     echo "Compiling native macOS speech helper into ${SPEECH_BIN}..."
     swiftc -O "${SPEECH_SRC}" -o "${SPEECH_BIN}" \
-        -framework AVFoundation -framework Speech -framework Foundation
+        -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework Speech -framework Foundation
 fi
 
 # 2. Compile native macOS computer-use helper (AX, CGEvent, Vision OCR, Carbon TIS) into app bundle

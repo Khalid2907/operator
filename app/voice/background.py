@@ -49,18 +49,34 @@ def set_launch_at_login(
 
 
 class VoicePreferencesStore:
-    """Persist Rivo voice & background settings locally inside `~/.rivo-private/voice_settings.json`."""
+    """Persist Rivo voice, VAD, speaker verification & UI settings locally (`~/.rivo-private/voice_settings.json`)."""
 
     DEFAULTS: dict[str, Any] = {
         "run_in_background": True,
-        "always_on_voice": True,
+        "always_on_voice": False,
         "background_wake_only": True,
         "wake_word_enabled": True,
         "require_wake_prefix": False,
+        # New Voice Overhaul v2.2 settings (sensible, non-truncating defaults)
+        "voice_interaction_mode": "wake_session",  # wake_session | always_on_addressed | push_to_talk
+        "language_mode": "bilingual",              # bilingual | en-US | ar-EG
+        "wake_sensitivity": "balanced",            # strict | balanced | sensitive
+        "wake_word": "Rivo",
+        "mic_uid": "",
+        "vad_min_db": -42.0,
+        "silence_endpoint_s": 2.0,
+        "max_command_seconds": 180,
+        "chunk_seconds": 25,
+        "session_ttl_s": 20,
+        "barge_in_enabled": True,
+        "speaker_verification_enabled": False,
+        "speaker_verification_threshold": 0.72,
+        # Core TTS / STT / UI settings
         "tts_enabled": True,
         "hands_free": True,
         "locale": "en-US",
         "voice": "Samantha",
+        "arabic_voice": "Majed",
         "rate_wpm": 195,
         "appearance": "dark",
         "reduced_motion": False,

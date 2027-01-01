@@ -1,11 +1,14 @@
 import json
 import os
 import subprocess
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from app.voice.audio_pipeline import read_wav_pcm16
 
 SWIFT_SOURCE = Path(__file__).resolve().parent / "macos_speech.swift"
 DEFAULT_BINARY = Path(__file__).resolve().parents[2] / "data" / "bin" / "rivo-speech"
@@ -18,6 +21,7 @@ class VoiceEvent:
     rms: float = 0.0
     code: str = ""
     message: str = ""
+    audio_path: str = ""
     raw: dict[str, Any] | None = None
 
 
@@ -45,6 +49,10 @@ def ensure_speech_helper(
                 str(binary),
                 "-framework",
                 "AVFoundation",
+                "-framework",
+                "AudioToolbox",
+                "-framework",
+                "CoreAudio",
                 "-framework",
                 "Speech",
                 "-framework",
@@ -80,25 +88,30 @@ def parse_ndjson_event(line: str) -> VoiceEvent | None:
         rms=float(payload.get("rms", 0.0) or 0.0),
         code=str(payload.get("code", "")),
         message=str(payload.get("message", "")),
+        audio_path=str(payload.get("audio_path", "")),
         raw=payload,
     )
 
 
 class MacOSSpeechRecognizer:
-    """Streams live mic RMS levels, partial transcripts, and final text via Apple Speech."""
+    """Streams live mic RMS levels, partial transcripts, and long-form PCM audio via native Swift."""
 
     def __init__(
         self,
         *,
         locale: str = "en-US",
-        silence_seconds: float = 1.6,
-        max_seconds: float = 25.0,
+        silence_seconds: float = 2.0,
+        max_seconds: float = 180.0,
+        vad_min_db: float = -42.0,
+        mic_uid: str = "",
         on_device_only: bool = False,
         binary_path: Path | None = None,
     ) -> None:
         self.locale = locale
         self.silence_seconds = silence_seconds
         self.max_seconds = max_seconds
+        self.vad_min_db = vad_min_db
+        self.mic_uid = mic_uid
         self.on_device_only = on_device_only
         self._binary_path = binary_path
         self._lock = threading.Lock()
@@ -116,7 +129,7 @@ class MacOSSpeechRecognizer:
         return ensure_speech_helper()
 
     def check_status(self) -> dict[str, Any]:
-        """Query macOS microphone, Speech Recognition auth, and on-device support."""
+        """Query macOS microphone, Speech Recognition auth, on-device support & input devices."""
         try:
             binary = self._get_binary()
             proc = subprocess.run(
@@ -137,13 +150,59 @@ class MacOSSpeechRecognizer:
         except Exception as exc:
             return {"type": "status", "error": str(exc)}
 
+    def list_input_devices(self) -> list[dict[str, Any]]:
+        """Enumerate live macOS CoreAudio input microphones."""
+        try:
+            binary = self._get_binary()
+            proc = subprocess.run(
+                [str(binary), "devices"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            for line in proc.stdout.splitlines():
+                ev = parse_ndjson_event(line)
+                if ev is not None and ev.type == "devices" and ev.raw is not None:
+                    devs = ev.raw.get("devices")
+                    if isinstance(devs, list):
+                        return [d for d in devs if isinstance(d, dict)]
+        except Exception:
+            pass
+        return []
+
+    def record_clip_pcm(self, *, seconds: float = 4.5) -> bytes:
+        """Record one short ephemeral PCM16 mono clip (used only during opt-in voiceprint enrollment)."""
+        binary = self._get_binary()
+        with tempfile.TemporaryDirectory(prefix="rivo_enroll_") as td:
+            out_wav = Path(td) / "clip.wav"
+            cmd = [str(binary), "record", str(out_wav), "--seconds", str(seconds)]
+            if self.mic_uid.strip():
+                cmd.extend(["--mic-uid", self.mic_uid.strip()])
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(10.0, seconds + 8.0),
+                check=False,
+            )
+            if proc.returncode != 0 or not out_wav.exists():
+                raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "Failed to capture audio sample.")
+            pcm16, _sr = read_wav_pcm16(str(out_wav))
+            return pcm16
+
     def listen(
         self,
         *,
         on_event: Callable[[VoiceEvent], None],
         hands_free: bool = True,
+        save_utterance_dir: Path | None = None,
     ) -> str:
-        """Start listening and stream events until auto-silence or stop() is called."""
+        """Start listening and stream events until adaptive silence or stop() is called.
+
+        Returns the finalized transcript string (maintaining backwards compatibility).
+        The final `VoiceEvent` passed to `on_event` also carries `audio_path` when `save_utterance_dir` is set.
+        """
         binary = self._get_binary()
         silence = self.silence_seconds if hands_free else 0.0
         cmd = [
@@ -155,7 +214,13 @@ class MacOSSpeechRecognizer:
             str(silence),
             "--max-seconds",
             str(self.max_seconds),
+            "--min-db",
+            str(self.vad_min_db),
         ]
+        if self.mic_uid.strip():
+            cmd.extend(["--mic-uid", self.mic_uid.strip()])
+        if save_utterance_dir is not None:
+            cmd.extend(["--save-utterance-dir", str(save_utterance_dir)])
         if self.on_device_only:
             cmd.append("--on-device-only")
 
