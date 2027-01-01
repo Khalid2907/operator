@@ -6,7 +6,7 @@ and process RSS memory on the current host. Every section is explicitly labeled
 ``deterministic_offline`` or ``live_ollama``.
 
 Usage:
-    .venv/bin/python scripts/benchmark_transformation.py --out docs/benchmarks/transformation_benchmark.json
+    .venv/bin/python scripts/eval/benchmark_transformation.py --out docs/benchmarks/transformation_benchmark.json
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app.agent.memory import MemoryManager

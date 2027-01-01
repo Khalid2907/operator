@@ -4,7 +4,7 @@ Measures real instruction following, JSON structured planning, native tool calli
 argument validity, coding accuracy, latency, tokens/sec, and RAM footprint (`ollama ps`).
 
 Usage:
-    .venv/bin/python scripts/benchmark_models.py --out docs/benchmarks/model_benchmark.json
+    .venv/bin/python scripts/eval/benchmark_models.py --out docs/benchmarks/model_benchmark.json
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Any
 
 import requests
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app.llm.ollama_client import OllamaClient

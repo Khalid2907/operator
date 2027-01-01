@@ -8,23 +8,23 @@ APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
-ENTITLEMENTS="${PROJECT_DIR}/scripts/Rivo.entitlements"
+ENTITLEMENTS="${PROJECT_DIR}/native/macos/Rivo.entitlements"
 
 echo "Installing ${APP_NAME} v2.1 to ${APP_BUNDLE}..."
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # 0. Build & embed native macOS .icns application icon (Dock, Finder, Spotlight, System Settings)
 ICNS_SRC="${PROJECT_DIR}/assets/brand/Rivo.icns"
-if [[ ! -f "${ICNS_SRC}" && -x "${PROJECT_DIR}/.venv/bin/python" && -f "${PROJECT_DIR}/scripts/build_app_icon.py" ]]; then
+if [[ ! -f "${ICNS_SRC}" && -x "${PROJECT_DIR}/.venv/bin/python" && -f "${PROJECT_DIR}/scripts/macos/build_app_icon.py" ]]; then
     echo "Generating macOS Rivo.icns from vector brand mark..."
-    "${PROJECT_DIR}/.venv/bin/python" "${PROJECT_DIR}/scripts/build_app_icon.py" || true
+    "${PROJECT_DIR}/.venv/bin/python" "${PROJECT_DIR}/scripts/macos/build_app_icon.py" || true
 fi
 if [[ -f "${ICNS_SRC}" ]]; then
     cp "${ICNS_SRC}" "${RESOURCES_DIR}/Rivo.icns"
 fi
 
 # 1. Compile native macOS Speech helper into app bundle
-SPEECH_SRC="${PROJECT_DIR}/app/voice/macos_speech.swift"
+SPEECH_SRC="${PROJECT_DIR}/native/macos/macos_speech.swift"
 SPEECH_BIN="${MACOS_DIR}/rivo-speech"
 if [[ -f "${SPEECH_SRC}" ]]; then
     echo "Compiling native macOS speech helper into ${SPEECH_BIN}..."
@@ -33,7 +33,7 @@ if [[ -f "${SPEECH_SRC}" ]]; then
 fi
 
 # 2. Compile native macOS computer-use helper (AX, CGEvent, Vision OCR, Carbon TIS) into app bundle
-COMPUTER_SRC="${PROJECT_DIR}/app/computer/native/rivo_computer.swift"
+COMPUTER_SRC="${PROJECT_DIR}/native/macos/rivo_computer.swift"
 COMPUTER_BIN="${MACOS_DIR}/rivo-computer"
 if [[ -f "${COMPUTER_SRC}" ]]; then
     echo "Compiling native macOS computer-use helper into ${COMPUTER_BIN}..."
@@ -43,7 +43,7 @@ fi
 
 # 3. Compile native Mach-O launcher binary so macOS TCC properly attributes
 #    Accessibility, Screen Recording, Microphone & Speech permissions to Rivo.app
-LAUNCHER_SRC="${PROJECT_DIR}/app/ui/macos_launcher.swift"
+LAUNCHER_SRC="${PROJECT_DIR}/native/macos/macos_launcher.swift"
 LAUNCHER_BIN="${MACOS_DIR}/Rivo"
 echo "Compiling native Mach-O launcher into ${LAUNCHER_BIN}..."
 swiftc -O "${LAUNCHER_SRC}" -o "${LAUNCHER_BIN}" -framework Foundation
@@ -97,8 +97,8 @@ plutil -lint "${CONTENTS_DIR}/Info.plist" >/dev/null
 # 4. Sign binaries + bundle with a stable local identity so macOS TCC grants survive rebuilds!
 KEYCHAIN="${HOME}/Library/Keychains/rivo-signing.keychain-db"
 SIGN_ID=""
-if [[ -x "${PROJECT_DIR}/scripts/local_signing_identity.sh" ]] || [[ -f "${PROJECT_DIR}/scripts/local_signing_identity.sh" ]]; then
-    SIGN_ID="$(bash "${PROJECT_DIR}/scripts/local_signing_identity.sh" 2>/dev/null || true)"
+if [[ -x "${PROJECT_DIR}/scripts/macos/local_signing_identity.sh" ]] || [[ -f "${PROJECT_DIR}/scripts/macos/local_signing_identity.sh" ]]; then
+    SIGN_ID="$(bash "${PROJECT_DIR}/scripts/macos/local_signing_identity.sh" 2>/dev/null || true)"
 fi
 
 if [[ -n "${SIGN_ID}" ]]; then

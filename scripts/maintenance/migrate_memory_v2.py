@@ -1,7 +1,7 @@
 """Reversible migration of RIVO personal memory to schema v2.
 
 Run only after copying the live database and personal_memory directory:
-    python scripts/migrate_memory_v2.py --apply
+    python scripts/maintenance/migrate_memory_v2.py --apply
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

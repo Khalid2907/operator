@@ -4,7 +4,7 @@ Runs natural-language scenarios through the full Rivo runtime inside a throwaway
 workspace, then checks the ACTUAL resulting filesystem state (not the model's claims).
 
 Usage:
-    .venv/bin/python scripts/agent_eval.py [--model qwen3.5:4b] [--only organize,mkdir] [--out docs/eval_results.json]
+    .venv/bin/python scripts/eval/agent_eval.py [--model qwen3.5:4b] [--only organize,mkdir] [--out docs/benchmarks/eval_results.json]
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app.main import build_runtime

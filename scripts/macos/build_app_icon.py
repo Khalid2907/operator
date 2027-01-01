@@ -78,7 +78,7 @@ def build_icns(svg_path: Path, icns_out: Path, png_preview: Path | None = None) 
 
 
 def main() -> int:
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Build Rivo.icns and preview PNG from brand SVG.")
     parser.add_argument(
         "--svg",
