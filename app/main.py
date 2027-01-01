@@ -124,7 +124,7 @@ def build_runtime(
     )
     register_browser_tools(registry)
     register_desktop_tools(registry, resolved_workspace)
-    register_computer_tools(
+    cua = register_computer_tools(
         registry,
         workspace_root=resolved_workspace,
         perception=perception,
@@ -207,6 +207,7 @@ def build_runtime(
         "perception": perception,
         "desktop_ctrl": desktop_ctrl,
         "browser": browser_ctrl,
+        "cua": cua,
         "fs_index": fs_index,
         "session_state": session_state,
         "handoff": handoff,

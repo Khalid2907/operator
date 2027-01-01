@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.computer.controllers import ApplicationController, BrowserController, DesktopController
+from app.computer.engine import ComputerUseEngine, ComputerUseError, EngineConfig
 from app.computer.command_grammar import (
     CommandExecutor,
     NORM1000,
@@ -138,11 +139,15 @@ class TypeTextArgs(BaseModel):
         default=False,
         description="Send Shift+Return for newlines so multi-line chat messages do not submit early.",
     )
+    app_name: str = Field(default="", max_length=80, description="Optional app to focus before typing.")
+    target: str = Field(default="", max_length=200, description="Optional visible field label to click before typing.")
+    sensitive: bool = Field(default=False, description="Mark password/secret input so it is never read back or logged.")
 
 
 class PressKeyArgs(BaseModel):
     key: str = Field(..., min_length=1, max_length=20, description="Key name (e.g. 'return', 'tab', 'escape', 't', 'up').")
     modifiers: list[str] = Field(default_factory=list, description="Optional modifiers: command, shift, option, control.")
+    app_name: str = Field(default="", max_length=80, description="Optional app to focus before pressing the key.")
 
 
 class ScrollArgs(BaseModel):
@@ -150,6 +155,7 @@ class ScrollArgs(BaseModel):
     dy: int = Field(default=-5, ge=-50, le=50, description="Negative scrolls down, positive scrolls up.")
     x: float | None = Field(default=None, ge=0)
     y: float | None = Field(default=None, ge=0)
+    app_name: str = Field(default="", max_length=80, description="Optional app to focus/observe before scrolling.")
 
 
 class ExecuteCommandLineArgs(BaseModel):
@@ -217,6 +223,38 @@ class BrowserTabsArgs(BaseModel):
     index: int = Field(default=0, ge=0, description="Tab index when action='switch'.")
 
 
+class BrowserWaitForArgs(BaseModel):
+    url_contains: str = Field(default="", max_length=500, description="Wait until current URL contains this text.")
+    text_contains: str = Field(default="", max_length=500, description="Wait until page text contains this text.")
+    selector: str = Field(default="", max_length=500, description="Wait until this CSS selector appears.")
+    timeout_ms: int = Field(default=8000, ge=200, le=60000)
+
+
+class BrowserSemanticSnapshotArgs(BaseModel):
+    max_elements: int = Field(default=40, ge=1, le=120, description="Maximum interactive elements to return.")
+
+
+class BrowserUploadFileArgs(BaseModel):
+    selector: str = Field(..., min_length=1, max_length=500, description="CSS selector of the <input type=file> element.")
+    path: str = Field(..., min_length=1, max_length=1000, description="Local file path to upload (requires fresh approval).")
+
+
+class BrowserDownloadFileArgs(BaseModel):
+    selector: str = Field(default="", max_length=500, description="CSS selector of the download link/button.")
+    text: str = Field(default="", max_length=200, description="Visible link/button text if selector is omitted.")
+    filename: str = Field(default="", max_length=200, description="Optional filename saved under workspace downloads/.")
+    timeout_ms: int = Field(default=20000, ge=1000, le=120000)
+
+
+class ComputerSessionControlArgs(BaseModel):
+    action: str = Field(..., description="'status', 'pause', 'resume', or 'cancel'.")
+    instruction: str = Field(default="", max_length=500, description="Optional resume instruction.")
+
+
+class GetAppProfileArgs(BaseModel):
+    app_name: str = Field(default="", max_length=80, description="Application name (empty lists all profiles).")
+
+
 class FilesystemIndexScanArgs(BaseModel):
     directory: str = Field(default=".", description="Authorized directory path to index (defaults to workspace).")
     max_files: int = Field(default=1000, ge=1, le=5000)
@@ -253,7 +291,8 @@ def register_computer_tools(
     handoff: HandoffController | None = None,
     navigation: NavigationController | None = None,
     on_overlay: Callable[[dict[str, Any]], None] | None = None,
-) -> None:
+    cua: ComputerUseEngine | None = None,
+) -> ComputerUseEngine:
     """Register Rivo's computer-use perception, SkyDive handoff/overlay, browser, and index tools."""
     root = workspace_root.resolve()
     active_scope = scope or FileScope(workspace=root)
@@ -297,6 +336,22 @@ def register_computer_tools(
                 )
 
             navigation.subscribe(_forward_shared_navigation)
+    if cua is None:
+        cua = ComputerUseEngine(
+            perception,
+            desktop,
+            browser=browser,
+            navigation=navigation,
+            handoff=handoff,
+            overlay_callback=on_overlay,
+            config=EngineConfig.from_env(),
+        )
+    else:
+        cua.navigation = navigation
+        cua.handoff = handoff
+        cua.browser = browser
+        if on_overlay is not None:
+            cua._overlay_callback = on_overlay
     grammar = CommandExecutor(desktop=desktop, perception=perception, navigation=navigation)
 
     def _emit_overlay(
@@ -419,7 +474,7 @@ def register_computer_tools(
         return perception.find_ui_elements(query, app_name=app_name or None, role=role or None)
 
     def focus_window(app_name: str) -> dict[str, Any]:
-        return app_ctrl.open_and_verify(app_name)
+        return cua.open_application(app_name)
 
     def click_element(
         element_id: str = "",
@@ -427,7 +482,7 @@ def register_computer_tools(
         app_name: str = "",
         role: str = "",
     ) -> dict[str, Any]:
-        return desktop.click_element(
+        return cua.click_element(
             element_id=element_id,
             query=query,
             app_name=app_name,
@@ -435,10 +490,7 @@ def register_computer_tools(
         )
 
     def click_coordinates(x: float, y: float, button: str = "left", clicks: int = 1) -> dict[str, Any]:
-        _emit_overlay(x=x, y=y, label=f"Clicking ({int(x)}, {int(y)})", color="#a78bfa", duration_ms=2200)
-        if handoff is not None:
-            handoff.mark_agent_cursor_move(x, y)
-        return desktop.click_coordinates(x, y, button=button, clicks=clicks)
+        return cua.click_coordinates(x, y, button=button, clicks=clicks)
 
     def click_on_screen(
         target: str,
@@ -446,61 +498,13 @@ def register_computer_tools(
         role: str = "",
         double_click: bool = False,
     ) -> dict[str, Any]:
-        """SkyDive-style one-call ground -> highlight -> click -> verify on macOS UI."""
-        if app_name.strip():
-            desktop.focus_window(app_name.strip(), launch_if_closed=True)
-
-        grounded = perception.ground_target(
+        """Closed-loop ground -> highlight -> click -> wait -> verify on macOS UI."""
+        return cua.click_target(
             target,
-            app_name=app_name or None,
-            role=role or None,
+            app_name=app_name,
+            role=role,
+            double_click=double_click,
         )
-        if not grounded.get("found"):
-            raise LookupError(
-                f"Could not locate '{target}' on screen ({grounded.get('ax_note', 'not found')})."
-            )
-
-        center = grounded.get("center_points") or {}
-        cx = float(center.get("x", 0))
-        cy = float(center.get("y", 0))
-        frame = grounded.get("frame_points") or {}
-        if frame.get("width") and frame.get("height"):
-            _emit_overlay(
-                x=float(frame["x"]),
-                y=float(frame["y"]),
-                width=float(frame["width"]),
-                height=float(frame["height"]),
-                label=f"Clicking '{target}'",
-                color="#a78bfa",
-                duration_ms=2600,
-            )
-        else:
-            _emit_overlay(x=cx, y=cy, label=f"Clicking '{target}'", color="#a78bfa", duration_ms=2600)
-
-        if handoff is not None:
-            handoff.mark_agent_cursor_move(cx, cy)
-
-        if grounded.get("method") == "accessibility" and grounded.get("element_id") and not double_click:
-            act = desktop.click_element(
-                element_id=str(grounded["element_id"]),
-                app_name=app_name,
-            )
-            return {
-                "target": target,
-                "method": "accessibility",
-                "center_points": {"x": cx, "y": cy},
-                "action": act,
-                "verified": bool(act.get("verified", True)),
-            }
-
-        act = desktop.click_coordinates(cx, cy, button="left", clicks=2 if double_click else 1)
-        return {
-            "target": target,
-            "method": grounded.get("method", "vision_ocr"),
-            "center_points": {"x": cx, "y": cy},
-            "action": act,
-            "verified": bool(act.get("ok", True)),
-        }
 
     def annotate_screen(
         label: str,
@@ -530,26 +534,44 @@ def register_computer_tools(
             "duration_ms": duration_ms,
         }
 
-    def type_text(text: str, multiline_safe: bool = False) -> dict[str, Any]:
-        return desktop.type_text(text, multiline_safe=multiline_safe)
+    def type_text(
+        text: str,
+        multiline_safe: bool = False,
+        app_name: str = "",
+        target: str = "",
+        sensitive: bool = False,
+    ) -> dict[str, Any]:
+        return cua.type_text(
+            text,
+            multiline_safe=multiline_safe,
+            app_name=app_name,
+            target=target,
+            sensitive=sensitive,
+        )
 
-    def press_key(key: str, modifiers: list[str] | None = None) -> dict[str, Any]:
-        return desktop.press_key(key, modifiers=modifiers)
+    def press_key(key: str, modifiers: list[str] | None = None, app_name: str = "") -> dict[str, Any]:
+        return cua.press_key(key, modifiers=modifiers, app_name=app_name)
 
-    def scroll(dx: int = 0, dy: int = -5, x: float | None = None, y: float | None = None) -> dict[str, Any]:
-        return desktop.scroll(dx=dx, dy=dy, x=x, y=y)
+    def scroll(
+        dx: int = 0,
+        dy: int = -5,
+        x: float | None = None,
+        y: float | None = None,
+        app_name: str = "",
+    ) -> dict[str, Any]:
+        return cua.scroll(dx=dx, dy=dy, x=x, y=y, app_name=app_name)
 
     def browser_navigate(url: str) -> dict[str, Any]:
-        return browser.navigate(url)
+        return cua.browser_navigate(url)
 
     def browser_search(query: str, engine: str = "duckduckgo") -> dict[str, Any]:
-        return browser.search(query, engine=engine)
+        return cua.browser_search(query, engine=engine)
 
     def browser_click(selector: str = "", text: str = "") -> dict[str, Any]:
-        return browser.click(selector=selector, text=text)
+        return cua.browser_click(selector=selector, text=text)
 
     def browser_fill(selector: str, value: str, submit: bool = False) -> dict[str, Any]:
-        return browser.fill(selector, value, submit=submit)
+        return cua.browser_fill(selector, value, submit=submit)
 
     def browser_read_page(max_chars: int = 6000) -> dict[str, Any]:
         return browser.read_page(max_chars=max_chars)
@@ -558,15 +580,63 @@ def register_computer_tools(
         return browser.screenshot(filename=filename, full_page=full_page)
 
     def browser_scroll(dy: int = 500) -> dict[str, Any]:
-        return browser.scroll_page(dy=dy)
+        return cua.browser_scroll(dy=dy)
 
     def browser_tabs(action: str = "list", url: str = "", index: int = 0) -> dict[str, Any]:
+        return cua.browser_tabs(action=action, url=url, index=index)
+
+    def browser_wait_for(
+        url_contains: str = "",
+        text_contains: str = "",
+        selector: str = "",
+        timeout_ms: int = 8000,
+    ) -> dict[str, Any]:
+        return cua.browser_wait_for(
+            url_contains=url_contains,
+            text_contains=text_contains,
+            selector=selector,
+            timeout_ms=timeout_ms,
+        )
+
+    def browser_semantic_snapshot(max_elements: int = 40) -> dict[str, Any]:
+        return cua.browser_semantic_snapshot(max_elements=max_elements)
+
+    def browser_upload_file(selector: str, path: str) -> dict[str, Any]:
+        return cua.browser_upload_file(selector, path)
+
+    def browser_download_file(
+        selector: str = "",
+        text: str = "",
+        filename: str = "",
+        timeout_ms: int = 20000,
+    ) -> dict[str, Any]:
+        return cua.browser_download_file(
+            selector=selector, text=text, filename=filename, timeout_ms=timeout_ms
+        )
+
+    def browser_auth_check() -> dict[str, Any]:
+        res = cua.browser_check_auth_wall()
+        res.setdefault("verified", True)
+        res.setdefault("evidence", f"auth_wall_detected={bool(res.get('detected'))}")
+        return res
+
+    def computer_session_control(action: str, instruction: str = "") -> dict[str, Any]:
         act = action.strip().lower()
-        if act == "new":
-            return browser.new_tab(url=url)
-        if act == "switch":
-            return browser.switch_tab(index=index)
-        return {"tabs": browser.list_tabs(), "verified": True}
+        if act == "status":
+            return {"ok": True, **cua.session_state()}
+        if act == "pause":
+            return cua.pause()
+        if act == "resume":
+            return cua.resume(instruction)
+        if act == "cancel":
+            return cua.stop(instruction or "Cancelled by user")
+        raise ValueError("action must be one of: status, pause, resume, cancel")
+
+    def get_app_profile(app_name: str = "") -> dict[str, Any]:
+        if not app_name.strip():
+            return {"profiles": cua.list_compatibility(), "verified": True}
+        profile = cua.compatibility.get(app_name)
+        return {"profile": profile.to_dict(), "verified": True}
 
     def filesystem_index_scan(directory: str = ".", max_files: int = 1000) -> dict[str, Any]:
         target = active_scope.resolve(directory, must_exist=True)
@@ -745,6 +815,7 @@ def register_computer_tools(
             handler=get_system_info,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="check_computer_permissions",
@@ -753,6 +824,7 @@ def register_computer_tools(
             handler=check_computer_permissions,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="list_applications",
@@ -761,6 +833,7 @@ def register_computer_tools(
             handler=list_applications,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="get_active_window",
@@ -769,6 +842,7 @@ def register_computer_tools(
             handler=get_active_window,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="list_windows",
@@ -777,6 +851,7 @@ def register_computer_tools(
             handler=list_windows,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="capture_screen",
@@ -785,6 +860,7 @@ def register_computer_tools(
             handler=capture_screen,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
             verifier=_verify_file_exists,
         ),
         ToolSpec(
@@ -794,6 +870,7 @@ def register_computer_tools(
             handler=ocr_screenshot,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="ground_ui_target",
@@ -802,6 +879,7 @@ def register_computer_tools(
             handler=ground_ui_target,
             risk_level="safe",
             permission_category="accessibility",
+            read_only=True,
         ),
         ToolSpec(
             name="analyze_screen",
@@ -810,6 +888,7 @@ def register_computer_tools(
             handler=analyze_screen,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="inspect_accessibility_tree",
@@ -818,6 +897,7 @@ def register_computer_tools(
             handler=inspect_accessibility_tree,
             risk_level="safe",
             permission_category="accessibility",
+            read_only=True,
         ),
         ToolSpec(
             name="find_ui_element",
@@ -826,6 +906,7 @@ def register_computer_tools(
             handler=find_ui_element,
             risk_level="safe",
             permission_category="accessibility",
+            read_only=True,
         ),
         ToolSpec(
             name="focus_window",
@@ -867,6 +948,7 @@ def register_computer_tools(
             handler=annotate_screen,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="request_human_handoff",
@@ -875,6 +957,7 @@ def register_computer_tools(
             handler=request_human_handoff,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
         ToolSpec(
             name="type_text",
@@ -939,6 +1022,7 @@ def register_computer_tools(
             handler=browser_read_page,
             risk_level="safe",
             permission_category="browser_interaction",
+            read_only=True,
         ),
         ToolSpec(
             name="browser_screenshot",
@@ -947,6 +1031,7 @@ def register_computer_tools(
             handler=browser_screenshot,
             risk_level="safe",
             permission_category="browser_interaction",
+            read_only=True,
             verifier=_verify_file_exists,
         ),
         ToolSpec(
@@ -956,6 +1041,7 @@ def register_computer_tools(
             handler=browser_scroll,
             risk_level="safe",
             permission_category="browser_interaction",
+            read_only=True,
         ),
         ToolSpec(
             name="browser_tabs",
@@ -966,12 +1052,73 @@ def register_computer_tools(
             permission_category="browser_interaction",
         ),
         ToolSpec(
+            name="browser_wait_for",
+            description="Wait until the active browser page satisfies a URL, text, or selector condition (honest timeout if not).",
+            args_model=BrowserWaitForArgs,
+            handler=browser_wait_for,
+            risk_level="safe",
+            permission_category="browser_interaction",
+            read_only=True,
+        ),
+        ToolSpec(
+            name="browser_semantic_snapshot",
+            description="Return structured interactive elements (links, buttons, inputs, with CSS selectors and labels) from the active browser page.",
+            args_model=BrowserSemanticSnapshotArgs,
+            handler=browser_semantic_snapshot,
+            risk_level="safe",
+            permission_category="browser_interaction",
+            read_only=True,
+        ),
+        ToolSpec(
+            name="browser_upload_file",
+            description="Attach a local workspace file to an <input type=file> in the active browser page (always requires fresh approval).",
+            args_model=BrowserUploadFileArgs,
+            handler=browser_upload_file,
+            risk_level="approval_required",
+            permission_category="input_control",
+        ),
+        ToolSpec(
+            name="browser_download_file",
+            description="Download a file from the active browser page into workspace downloads/ and verify it exists on disk.",
+            args_model=BrowserDownloadFileArgs,
+            handler=browser_download_file,
+            risk_level="safe",
+            permission_category="downloads",
+        ),
+        ToolSpec(
+            name="browser_auth_check",
+            description="Detect login, password, 2FA, or CAPTCHA walls on the active browser page before attempting form automation.",
+            args_model=EmptyComputerArgs,
+            handler=browser_auth_check,
+            risk_level="safe",
+            permission_category="browser_interaction",
+            read_only=True,
+        ),
+        ToolSpec(
+            name="computer_session_control",
+            description="Inspect or control the active computer-use session: status, pause, resume, or cancel.",
+            args_model=ComputerSessionControlArgs,
+            handler=computer_session_control,
+            risk_level="safe",
+            permission_category="screen_observation",
+        ),
+        ToolSpec(
+            name="get_app_profile",
+            description="Get the compatibility profile (preferred grounding order, shortcuts, workflows, limitations) for an app, or list all profiles.",
+            args_model=GetAppProfileArgs,
+            handler=get_app_profile,
+            risk_level="safe",
+            permission_category="screen_observation",
+            read_only=True,
+        ),
+        ToolSpec(
             name="filesystem_index_scan",
             description="Index file metadata and safe text previews inside an authorized directory (excludes credentials/keys/cookies).",
             args_model=FilesystemIndexScanArgs,
             handler=filesystem_index_scan,
             risk_level="safe",
             permission_category="filesystem_read",
+            read_only=True,
         ),
         ToolSpec(
             name="filesystem_search_index",
@@ -980,6 +1127,7 @@ def register_computer_tools(
             handler=filesystem_search_index,
             risk_level="safe",
             permission_category="filesystem_read",
+            read_only=True,
         ),
         ToolSpec(
             name="copy_file",
@@ -1014,7 +1162,9 @@ def register_computer_tools(
             handler=set_navigation_mode,
             risk_level="safe",
             permission_category="screen_observation",
+            read_only=True,
         ),
     ]
     for spec in specs:
         registry.register(spec)
+    return cua

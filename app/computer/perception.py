@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -353,6 +354,21 @@ class PerceptionEngine:
                 frame = top.get("frame") or {}
                 cx = frame.get("x", 0) + frame.get("width", 0) / 2.0
                 cy = frame.get("y", 0) + frame.get("height", 0) / 2.0
+                candidates = []
+                for m in matches[:5]:
+                    mf = m.get("frame") or {}
+                    candidates.append(
+                        {
+                            "element_id": m.get("id", ""),
+                            "role": m.get("role", ""),
+                            "label": m.get("title") or m.get("description") or m.get("value") or "",
+                            "frame_points": mf,
+                            "center_points": {
+                                "x": round(float(mf.get("x", 0)) + float(mf.get("width", 0)) / 2.0, 1),
+                                "y": round(float(mf.get("y", 0)) + float(mf.get("height", 0)) / 2.0, 1),
+                            },
+                        }
+                    )
                 return {
                     "found": True,
                     "method": "accessibility",
@@ -362,6 +378,8 @@ class PerceptionEngine:
                     "center_points": {"x": round(cx, 1), "y": round(cy, 1)},
                     "frame_points": frame,
                     "actions": top.get("actions", []),
+                    "candidates": candidates,
+                    "ambiguous": len(matches) > 1,
                 }
         except NativeError as exc:
             ax_error = str(exc)
@@ -402,17 +420,64 @@ class PerceptionEngine:
                     "ax_note": ax_error or "No AX match; grounded via Vision OCR.",
                 }
 
-        # Tier 3: Optional local Qwen VLM semantic description fallback
+        # Tier 3: Optional local Qwen VLM visual grounding fallback.
+        # We ask for strict JSON on a 0-1000 grid and only accept coordinates that parse
+        # cleanly and fall inside the screenshot; otherwise return an unlocated hint.
         if allow_vlm_fallback and self.ollama is not None:
             vlm = self.analyze_image_with_vlm(
                 shot_path,
-                f"Locate the UI element or text '{clean_q}' in this screenshot. State whether it is visible and describe its exact screen region.",
+                "You are a precise visual UI grounder. Locate the target described inside "
+                f"<target>{clean_q}</target> in this screenshot. "
+                "Respond with ONLY minified JSON: "
+                '{"found": true|false, "x": 0-1000, "y": 0-1000, "confidence": 0-1, "text": "matched label"} '
+                "where x,y is the center of the element on a 1000x1000 grid over the full image.",
             )
+            analysis = str(vlm.get("analysis") or "")
+            parsed: dict[str, Any] | None = None
+            match = re.search(r"\{[\s\S]*\}", analysis)
+            if match:
+                try:
+                    raw = json.loads(match.group(0))
+                    if isinstance(raw, dict):
+                        parsed = raw
+                except json.JSONDecodeError:
+                    parsed = None
+            if parsed and parsed.get("found") is not False:
+                try:
+                    gx = float(parsed.get("x"))
+                    gy = float(parsed.get("y"))
+                    if 0.0 <= gx <= 1000.0 and 0.0 <= gy <= 1000.0:
+                        try:
+                            resolved = _resolve_safe_path(shot_path, self.workspace_root)
+                            dims = _image_dimensions(resolved, runner=self._runner)
+                        except Exception:
+                            dims = {}
+                        width_px = int(dims.get("width_px") or 0)
+                        height_px = int(dims.get("height_px") or 0)
+                        if width_px > 0 and height_px > 0:
+                            px = {"x": gx / 1000.0 * width_px, "y": gy / 1000.0 * height_px}
+                            return {
+                                "found": True,
+                                "method": "vlm",
+                                "confidence": float(parsed.get("confidence") or 0.5),
+                                "matched_text": str(parsed.get("text") or ""),
+                                "image_path": shot_path,
+                                "display_scale": scale,
+                                "box_px": {"x": px["x"], "y": px["y"], "width": 0.0, "height": 0.0},
+                                "center_points": {
+                                    "x": round(px["x"] / scale, 1),
+                                    "y": round(px["y"] / scale, 1),
+                                },
+                                "vlm_analysis": analysis,
+                                "ax_note": ax_error or "Grounded via VLM coordinates (verify before trusting).",
+                            }
+                except (TypeError, ValueError):
+                    pass
             return {
                 "found": False,
                 "method": "vlm_hint",
                 "image_path": shot_path,
-                "vlm_analysis": vlm["analysis"],
+                "vlm_analysis": analysis,
                 "ax_note": ax_error,
             }
 

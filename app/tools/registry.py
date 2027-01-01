@@ -89,6 +89,9 @@ def classify_error(exc: BaseException) -> str:
         return "scope_denied"
     if isinstance(exc, LookupError):
         return "ui_not_found"
+    explicit = getattr(exc, "error_type", None)
+    if isinstance(explicit, str) and explicit:
+        return explicit
     msg = str(exc).lower()
     if "accessibility permission" in msg or "screen recording permission" in msg or "permission_required" in msg:
         return "os_permission_required"
@@ -435,6 +438,14 @@ class ToolRegistry:
                 outcome["verified"] = True
                 outcome["evidence"] = "result returned by tool"
             if isinstance(result, dict):
+                # Dry-run/planned actions did not execute; never let them count as complete.
+                if result.get("dry_run") is True or result.get("executed") is False:
+                    outcome["executed"] = False
+                    if result.get("dry_run") is True:
+                        outcome["verified"] = False
+                        outcome["evidence"] = str(
+                            result.get("evidence") or "Dry-run: planned only, nothing executed."
+                        )
                 # Preserve the tool's own honesty signal: a handler explicitly reporting
                 # verified=False cannot be overridden by registry inference.
                 if result.get("verified") is False:
