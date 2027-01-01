@@ -13,6 +13,7 @@ from app.agent.planner import Planner
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
+from app.computer.task_queue import ListResult, TaskList, outcome, report as task_list_report, split
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
 from app.llm.router import ModelRouter
@@ -348,12 +349,70 @@ class Orchestrator:
         return self.run(resume_prompt)
 
     def run(self, goal: str) -> str:
-        """Execute a task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
+        """Execute a task, or a Freefall-style task list, with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER.
+
+        A numbered/bulleted goal ("1. ...\n2. ...\nkeep going if one fails") is
+        split into independent tasks run in order (each with its own planner run
+        and confirmation rules). A stop, a declined confirmation, or a task that
+        ends by asking the user a question stops the list unless it says
+        "keep going if one fails".
+        """
+        # Resume check (top-level only; _run_one never re-checks, so resume
+        # prompts inside a task list cannot recurse).
         if _RESUME_HINTS.match(goal) and self.store is not None:
             cp = self.store.get_latest_resumable_checkpoint()
             if cp is not None:
                 return self.resume_last_task()
 
+        # Freefall-style multi-task list.
+        task_list = split(goal)
+        if task_list is not None and len(task_list.items) >= 2:
+            return self._run_task_list(goal, task_list)
+
+        return self._run_one(goal)
+
+    def _run_task_list(self, goal: str, task_list: TaskList) -> str:
+        """Run each task of a Freefall task list in order, one at a time."""
+        ran: list[tuple[str, str]] = []
+        not_run: list[str] = []
+        why = ""
+        for i, text in enumerate(task_list.items):
+            if self._cancel_event.is_set():
+                not_run = task_list.items[i:]
+                why = "stopped"
+                break
+            try:
+                answer = self._run_one(text)
+                ran.append((text, "done"))
+                self._emit(
+                    {
+                        "type": "task_list_step",
+                        "index": i,
+                        "task": text,
+                        "status": "done",
+                        "answer": answer,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                ran.append((text, "failed"))
+                self._emit(
+                    {
+                        "type": "task_list_step",
+                        "index": i,
+                        "task": text,
+                        "status": "failed",
+                        "error": str(exc),
+                    }
+                )
+                if not task_list.keep_going:
+                    not_run = task_list.items[i + 1 :]
+                    why = f"task {i + 1} did not finish"
+                    break
+        result = ListResult(ran=ran, not_run=not_run, why=why)
+        return task_list_report(result, len(task_list.items))
+
+    def _run_one(self, goal: str) -> str:
+        """Execute a single task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
         self._cancel_event.clear()
         started = time.perf_counter()
 
