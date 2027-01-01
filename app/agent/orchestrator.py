@@ -29,6 +29,7 @@ from app.llm.profiles import ProfileName, get_profile
 from app.llm.provider import ModelProvider, provider_for_client
 from app.llm.router import ModelRouter
 from app.llm.schemas import ExecutionPlan
+from app.memory.hooks import VerifiedOutcomeMemoryHook
 from app.personal_voice.engine import PersonalVoiceEngine
 from app.security.capabilities import infer_capabilities
 from app.security.permissions import PermissionChecker
@@ -228,6 +229,7 @@ class Orchestrator:
         planner: Planner | None = None,
         store: TaskStore | None = None,
         memory: MemoryManager | None = None,
+        memory_hook: VerifiedOutcomeMemoryHook | None = None,
         personal_voice: PersonalVoiceEngine | None = None,
         skills: SkillRegistry | None = None,
         redactor: SecretRedactor | None = None,
@@ -252,6 +254,9 @@ class Orchestrator:
         self.planner = planner
         self.store = store
         self.memory = memory
+        self.memory_hook = memory_hook or (
+            VerifiedOutcomeMemoryHook(memory, redactor=redactor) if memory is not None else None
+        )
         self.personal_voice = personal_voice
         self.skills = skills
         self.redactor = redactor or get_default_redactor()
@@ -695,6 +700,7 @@ class Orchestrator:
         unverified_tools: list[str] = []
         last_error_text = ""
         completed_summaries: list[str] = []
+        run_receipts: list[dict[str, Any]] = []
         total_prompt_tokens = 0
         total_eval_tokens = 0
         last_tps = 0.0
@@ -841,6 +847,19 @@ class Orchestrator:
             if self.personal_voice is not None:
                 try:
                     self.personal_voice.record_live_interaction(goal, answer)
+                except Exception:
+                    pass
+            if self.memory_hook is not None:
+                try:
+                    self.memory_hook.on_task_finalized(
+                        task_id=task_id,
+                        goal=goal,
+                        status=effective_status,
+                        all_verified=all_verified,
+                        verified_actions=verified_actions,
+                        receipts=run_receipts,
+                        turn_tainted=turn_tainted,
+                    )
                 except Exception:
                     pass
             if self.store is not None and task_id is not None:
@@ -1287,6 +1306,8 @@ class Orchestrator:
                             last_blocked_signature = None
 
                     redacted_for_log = self.redactor.redact_value(outcome)
+                    if isinstance(redacted_for_log.get("receipt"), dict):
+                        run_receipts.append(dict(redacted_for_log["receipt"]))
                     if self.store is not None and task_id is not None:
                         self.store.log_tool_event(
                             task_id=task_id,
