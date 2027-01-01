@@ -140,6 +140,12 @@ class CollapsibleSidebar(QFrame):
 
         lay.addWidget(self.recent_container, stretch=1)
 
+        # Spacer keeps the bottom utility bar pinned when the sidebar is collapsed
+        self._collapse_spacer = QWidget()
+        self._collapse_spacer.setObjectName("transparentContainer")
+        self._collapse_spacer.setVisible(False)
+        lay.addWidget(self._collapse_spacer, stretch=1)
+
         # ── Compact Bottom Bar: Profile + Mic Icon + Settings Gear Icon ───
         self.footer_card = QFrame()
         self.footer_card.setObjectName("sidebarFooterBar")
@@ -284,6 +290,7 @@ class CollapsibleSidebar(QFrame):
         self.wordmark_lbl.setVisible(not collapsed)
         self.new_chat_btn.setVisible(not collapsed)
         self.recent_container.setVisible(not collapsed)
+        self._collapse_spacer.setVisible(collapsed)
         self.profile_btn.setVisible(not collapsed)
         self.mic_pill_btn.setVisible(not collapsed)
         for lbl in self._section_labels:
@@ -337,13 +344,13 @@ class CollapsibleSidebar(QFrame):
             return
         cid = int(item.data(Qt.ItemDataRole.UserRole))
         menu = QMenu(self)
-        ren = menu.addAction("Rename…")
-        dl = menu.addAction("Delete")
+        ren = menu.addAction("Rename Chat…")
+        dl = menu.addAction("Delete Chat")
         chosen = menu.exec(self.conv_list.mapToGlobal(pos))
         if chosen is ren:
             new_title, ok = QInputDialog.getText(
                 self,
-                "Rename Conversation",
+                "Rename Chat",
                 "Title:",
                 text=item.text(),
             )

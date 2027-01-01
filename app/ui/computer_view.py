@@ -43,20 +43,13 @@ class ComputerActivityView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        # Single unified toolbar: permissions on left, compact controls on right
-        hdr = QHBoxLayout()
-        hdr.setSpacing(8)
-
-        self.ax_badge = StatusBadge("pending", "Accessibility: —")
-        self.sr_badge = StatusBadge("pending", "Screen: —")
-        self.auto_badge = StatusBadge("pending", "Automation: —")
-        self.perms_btn = QPushButton("Permissions…")
-        self.perms_btn.setObjectName("ghostBtn")
-        self.perms_btn.clicked.connect(self.grant_permissions_requested.emit)
+        # Row 1: Action controls (never collides with permission badges at 940px)
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
 
         self.take_control_btn = QPushButton("Pause")
         self.take_control_btn.setObjectName("secondaryBtn")
-        self.take_control_btn.setToolTip("Pause agent and take manual control")
+        self.take_control_btn.setToolTip("Pause agent control")
         self.take_control_btn.clicked.connect(self.take_control_requested.emit)
 
         self.resume_control_btn = QPushButton("Resume")
@@ -74,17 +67,29 @@ class ComputerActivityView(QWidget):
         self.capture_btn = QPushButton("Capture")
         self.capture_btn.clicked.connect(self._on_capture_screen)
 
-        hdr.addWidget(self.ax_badge)
-        hdr.addWidget(self.sr_badge)
-        hdr.addWidget(self.auto_badge)
-        hdr.addWidget(self.perms_btn)
-        hdr.addStretch()
-        hdr.addWidget(self.take_control_btn)
-        hdr.addWidget(self.resume_control_btn)
-        hdr.addWidget(self.stop_control_btn)
-        hdr.addWidget(self.refresh_btn)
-        hdr.addWidget(self.capture_btn)
-        root.addLayout(hdr)
+        ctrl_row.addWidget(self.take_control_btn)
+        ctrl_row.addWidget(self.resume_control_btn)
+        ctrl_row.addWidget(self.stop_control_btn)
+        ctrl_row.addStretch()
+        ctrl_row.addWidget(self.refresh_btn)
+        ctrl_row.addWidget(self.capture_btn)
+        root.addLayout(ctrl_row)
+
+        # Row 2: Live macOS permission status + permission action right beside it
+        perm_row = QHBoxLayout()
+        perm_row.setSpacing(8)
+        self.ax_badge = StatusBadge("pending", "Accessibility: —")
+        self.sr_badge = StatusBadge("pending", "Screen: —")
+        self.auto_badge = StatusBadge("pending", "Automation: —")
+        self.perms_btn = QPushButton("Open Permissions")
+        self.perms_btn.setObjectName("ghostBtn")
+        self.perms_btn.clicked.connect(self.grant_permissions_requested.emit)
+        perm_row.addWidget(self.ax_badge)
+        perm_row.addWidget(self.sr_badge)
+        perm_row.addWidget(self.auto_badge)
+        perm_row.addWidget(self.perms_btn)
+        perm_row.addStretch()
+        root.addLayout(perm_row)
 
         # 4 calm metric tiles (equal 12px gaps)
         grid = QGridLayout()
@@ -114,7 +119,7 @@ class ComputerActivityView(QWidget):
         sh.addWidget(self.shot_meta_lbl)
         sc_lay.addLayout(sh)
 
-        self.screenshot_lbl = QLabel("Click Capture to inspect the current screen.")
+        self.screenshot_lbl = QLabel("No screenshot captured yet. Click Capture to inspect the current screen.")
         self.screenshot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screenshot_lbl.setMinimumHeight(280)
         self.screenshot_lbl.setWordWrap(True)
@@ -200,9 +205,9 @@ class ComputerActivityView(QWidget):
 
         if session is not None:
             if session.last_browser_url:
-                self.browser_val.setText(f"{session.last_browser_title or 'Page'}\n{session.last_browser_url[:64]}")
+                self.browser_val.setText(f"{session.last_browser_title or 'Page'}\n{session.last_browser_url[:48]}")
             else:
-                self.browser_val.setText("No active browser session")
+                self.browser_val.setText("No session")
             if session.last_screenshot_path:
                 ws: Path = rt["workspace"]
                 cand = (ws / session.last_screenshot_path).resolve()
@@ -220,8 +225,10 @@ class ComputerActivityView(QWidget):
             self._render_screenshot(p, f"Captured {res.get('width_px', '?')}×{res.get('height_px', '?')} · {res.get('saved_path', '')}")
             self.record_event("capture_screen", {"ok": True, "verified": True, "duration_ms": 0, "result": res})
         except Exception as exc:
-            self.shot_meta_lbl.setText("Capture blocked — check Screen Recording permission")
-            self.screenshot_lbl.setText(str(exc))
+            self.shot_meta_lbl.setText("Capture blocked")
+            self.screenshot_lbl.setText(
+                f"Screen capture failed: {exc}\nGrant Screen Recording permission in macOS Settings, then click Capture."
+            )
 
     def _render_screenshot(self, path: Path, caption: str) -> None:
         if not path.is_file():

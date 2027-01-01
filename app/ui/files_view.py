@@ -72,11 +72,11 @@ class FilesWorkspaceView(QWidget):
         self.refresh_btn.setObjectName("secondaryBtn")
         self.refresh_btn.clicked.connect(self.refresh)
 
-        self.dups_btn = QPushButton("Duplicates")
+        self.dups_btn = QPushButton("Find Duplicates")
         self.dups_btn.setObjectName("secondaryBtn")
         self.dups_btn.clicked.connect(self._on_find_duplicates)
 
-        self.plan_btn = QPushButton("Plan Dry Run")
+        self.plan_btn = QPushButton("Preview Plan")
         self.plan_btn.clicked.connect(self._on_plan_organization)
 
         bar.addWidget(self.root_combo)
@@ -103,7 +103,7 @@ class FilesWorkspaceView(QWidget):
         # Left pane: files table
         left_card = QFrame()
         left_card.setObjectName("surfaceCard")
-        left_card.setMinimumWidth(380)
+        left_card.setMinimumWidth(240)
         ll = QVBoxLayout(left_card)
         ll.setContentsMargins(12, 12, 12, 12)
         ll.setSpacing(8)
@@ -114,9 +114,9 @@ class FilesWorkspaceView(QWidget):
         self.files_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.files_table.setHorizontalHeaderLabels(["Name", "Category", "Size"])
         self.files_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.files_table.horizontalHeader().setMinimumSectionSize(60)
-        self.files_table.setColumnWidth(1, 136)
-        self.files_table.setColumnWidth(2, 68)
+        self.files_table.horizontalHeader().setMinimumSectionSize(56)
+        self.files_table.setColumnWidth(1, 108)
+        self.files_table.setColumnWidth(2, 64)
         self.files_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.files_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.files_table.itemSelectionChanged.connect(self._on_file_selected)
@@ -134,7 +134,8 @@ class FilesWorkspaceView(QWidget):
         oh = QHBoxLayout()
         ot = QLabel("ORGANIZATION PLAN")
         ot.setStyleSheet(f"font-size: 10px; font-weight: 600; letter-spacing: 0.7px; color: {RivoTokens.TEXT_MUTED};")
-        self.plan_meta_lbl = QLabel("Run Plan Dry Run to preview changes.")
+        self.plan_meta_lbl = QLabel("Click Preview Plan to see moves before changing files.")
+        self.plan_meta_lbl.setWordWrap(True)
         self.plan_meta_lbl.setStyleSheet(f"font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY};")
         oh.addWidget(ot)
         oh.addStretch()
@@ -182,7 +183,7 @@ class FilesWorkspaceView(QWidget):
         self.img_preview_lbl.setMaximumHeight(160)
         self.preview_text = QTextEdit()
         self.preview_text.setReadOnly(True)
-        self.preview_text.setPlaceholderText("Select a file to inspect metadata or preview.")
+        self.preview_text.setPlaceholderText("Select a file to preview.")
         self.preview_text.setStyleSheet(f"font-family: {RivoTokens.FONT_MONO}; font-size: 11.5px;")
         pl.addWidget(ph)
         pl.addWidget(self.img_preview_lbl)
@@ -211,7 +212,7 @@ class FilesWorkspaceView(QWidget):
         self._active_plan_id = ""
         self.execute_plan_btn.setEnabled(False)
         self.plan_table.setRowCount(0)
-        self.plan_meta_lbl.setText("Click 'Plan Organization (Dry Run)' to preview safe changes")
+        self.plan_meta_lbl.setText("Click Preview Plan to see moves before changing files.")
         self.refresh()
 
     def refresh(self) -> None:

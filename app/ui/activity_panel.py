@@ -61,7 +61,7 @@ class ActivityPanel(QFrame):
         oc_lay.setSpacing(4)
         lbl_o = QLabel("OBJECTIVE")
         lbl_o.setStyleSheet(f"font-size: 10px; font-weight: 600; letter-spacing: 0.7px; color: {RivoTokens.TEXT_MUTED};")
-        self.objective_lbl = QLabel("No active task.")
+        self.objective_lbl = QLabel("No active task. Send a message in Chat to start.")
         self.objective_lbl.setWordWrap(True)
         self.objective_lbl.setStyleSheet("font-size: 12.5px; font-weight: 500;")
         self.active_tool_lbl = QLabel("")

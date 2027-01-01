@@ -86,7 +86,7 @@ class SettingsView(QWidget):
         # Left sub-navigation list
         nav_card = QFrame()
         nav_card.setObjectName("surfaceCard")
-        nav_card.setFixedWidth(168)
+        nav_card.setFixedWidth(152)
         nl = QVBoxLayout(nav_card)
         nl.setContentsMargins(8, 8, 8, 8)
         nl.setSpacing(4)
@@ -141,8 +141,14 @@ class SettingsView(QWidget):
     def _wrap_scroll(self, widget: QWidget) -> QScrollArea:
         sc = QScrollArea()
         sc.setWidgetResizable(True)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         sc.setWidget(widget)
         return sc
+
+    def _compact_combo(self, combo: QComboBox) -> QComboBox:
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(12)
+        return combo
 
     def _section_card(self, title: str, subtitle: str) -> tuple[QFrame, QVBoxLayout]:
         card = QFrame()
@@ -166,35 +172,38 @@ class SettingsView(QWidget):
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
-        card, cl = self._section_card("General", "Appearance, accessibility motion, startup behavior, and workspace path.")
+        card, cl = self._section_card("General", "Appearance, startup, notifications, and workspace folder.")
         form = QFormLayout()
         form.setSpacing(10)
 
-        self.appearance_combo = QComboBox()
-        self.appearance_combo.addItems(["Dark (Obsidian)", "Light (Porcelain)"])
+        self.appearance_combo = self._compact_combo(QComboBox())
+        self.appearance_combo.addItems(["Dark", "Light"])
         self.appearance_combo.setCurrentIndex(1 if self._prefs.get("appearance") == "light" else 0)
 
-        self.reduced_motion_cb = QCheckBox("Reduce motion (disable waveform pulse & sidebar slide animations)")
+        self.reduced_motion_cb = QCheckBox("Reduce motion")
+        self.reduced_motion_cb.setToolTip("Disable waveform pulse and sidebar slide animations")
         self.reduced_motion_cb.setChecked(bool(self._prefs.get("reduced_motion", False)))
 
-        self.background_cb = QCheckBox("Keep running in macOS menu bar when window is closed")
+        self.background_cb = QCheckBox("Keep running in menu bar")
+        self.background_cb.setToolTip("Hide to macOS menu bar when closing the window")
         self.background_cb.setChecked(bool(self._prefs.get("run_in_background", True)))
 
-        self.login_cb = QCheckBox("Start Rivo automatically at Mac login (macOS LaunchAgent)")
+        self.login_cb = QCheckBox("Start at login")
+        self.login_cb.setToolTip("Launch Rivo automatically via macOS LaunchAgent")
         self.login_cb.setChecked(is_launch_at_login_enabled())
 
-        self.notifications_cb = QCheckBox("Show menu-bar status notifications")
+        self.notifications_cb = QCheckBox("Show menu-bar notifications")
         self.notifications_cb.setChecked(bool(self._prefs.get("notifications_enabled", True)))
 
         rt = self._get_runtime()
         self.workspace_input = QLineEdit(str(rt["workspace"]) if rt else "workspace")
 
         form.addRow("Appearance:", self.appearance_combo)
-        form.addRow("Accessibility:", self.reduced_motion_cb)
-        form.addRow("Menu Bar Mode:", self.background_cb)
+        form.addRow("Motion:", self.reduced_motion_cb)
+        form.addRow("Menu Bar:", self.background_cb)
         form.addRow("Startup:", self.login_cb)
         form.addRow("Notifications:", self.notifications_cb)
-        form.addRow("Workspace Folder:", self.workspace_input)
+        form.addRow("Workspace:", self.workspace_input)
         cl.addLayout(form)
         lay.addWidget(card)
         lay.addStretch()
@@ -207,19 +216,19 @@ class SettingsView(QWidget):
         lay.setContentsMargins(0, 0, 4, 0)
         lay.setSpacing(12)
 
-        card, cl = self._section_card("AI Models & Inference", "Configure local Ollama models, RAM-aware routing, and execution budgets.")
+        card, cl = self._section_card("AI Models", "Configure local Ollama models, routing, and step budgets.")
         form = QFormLayout()
         form.setSpacing(10)
 
         rt = self._get_runtime()
-        self.model_combo = QComboBox()
+        self.model_combo = self._compact_combo(QComboBox())
         self.model_combo.setEditable(True)
         self.model_combo.addItems(["qwen3.5:4b", "rivo-personal:latest", "qwen3.5:9b", "qwen3.5:2b"])
         if rt:
             self.model_combo.setCurrentText(str(rt.get("model", "qwen3.5:4b")))
 
-        self.routing_combo = QComboBox()
-        self.routing_combo.addItems(["Pinned (Single Resident Model)", "Auto (RAM-Aware Multi-Model Router)"])
+        self.routing_combo = self._compact_combo(QComboBox())
+        self.routing_combo.addItems(["Pinned (single model)", "Auto (RAM-aware router)"])
         mr = rt.get("model_router") if rt else None
         is_auto = (mr is not None and mr.mode == "auto") or self._prefs.get("model_routing") == "auto"
         self.routing_combo.setCurrentIndex(1 if is_auto else 0)
@@ -231,22 +240,24 @@ class SettingsView(QWidget):
         self.max_steps_spin.setValue(int(self._prefs.get("max_steps", 14)))
         self.max_steps_spin.setSuffix(" steps")
 
-        self.ctx_info_lbl = QLabel("16,384 tokens · repeat_penalty=1.0 (Qwen 3.5 XML-safe) · keep_alive=15m")
+        self.ctx_info_lbl = QLabel("16,384 ctx · repeat_penalty=1.0 · keep_alive=15m")
+        self.ctx_info_lbl.setWordWrap(True)
         self.ctx_info_lbl.setStyleSheet(f"font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
 
-        form.addRow("Active Model:", self.model_combo)
-        form.addRow("Model Routing:", self.routing_combo)
-        form.addRow("Ollama Endpoint:", self.url_input)
-        form.addRow("Max Steps / Task:", self.max_steps_spin)
-        form.addRow("Inference Profile:", self.ctx_info_lbl)
+        form.addRow("Model:", self.model_combo)
+        form.addRow("Routing:", self.routing_combo)
+        form.addRow("Endpoint:", self.url_input)
+        form.addRow("Max Steps:", self.max_steps_spin)
+        form.addRow("Profile:", self.ctx_info_lbl)
         cl.addLayout(form)
 
         row_btns = QHBoxLayout()
-        check_btn = QPushButton("Check Live Ollama Status")
+        row_btns.setSpacing(8)
+        check_btn = QPushButton("Check Status")
         check_btn.setObjectName("secondaryBtn")
         check_btn.clicked.connect(self.refresh_model_status)
 
-        idx_btn = QPushButton("Re-Index Workspace Docs (RAG)")
+        idx_btn = QPushButton("Re-Index Docs")
         idx_btn.setObjectName("secondaryBtn")
         idx_btn.clicked.connect(self._on_index_docs)
         row_btns.addWidget(check_btn)
@@ -272,16 +283,17 @@ class SettingsView(QWidget):
         lay.setSpacing(12)
 
         card, cl = self._section_card(
-            "Voice Capture, Addressing & Long-Form Speech",
-            "Adaptive noise-floor VAD, clause-aware endpointing (no premature cutoffs), CoreAudio microphone selection, and bilingual EN + Egyptian Arabic support.",
+            "Voice & Microphone",
+            "Configure microphone input, wake word, language, and speech output.",
         )
         form = QFormLayout()
         form.setSpacing(9)
 
         # Microphone selector (real CoreAudio devices)
         mic_row = QHBoxLayout()
-        self.mic_combo = QComboBox()
-        self.mic_combo.addItem("System Default Microphone", "")
+        mic_row.setSpacing(8)
+        self.mic_combo = self._compact_combo(QComboBox())
+        self.mic_combo.addItem("System Default", "")
         self.mic_refresh_btn = QPushButton("Refresh")
         self.mic_refresh_btn.setObjectName("secondaryBtn")
         self.mic_refresh_btn.clicked.connect(self.refresh_voice_hardware)
@@ -289,19 +301,19 @@ class SettingsView(QWidget):
         mic_row.addWidget(self.mic_refresh_btn)
 
         # Voice Interaction Mode
-        self.interaction_mode_combo = QComboBox()
-        self.interaction_mode_combo.addItem("Wake + Follow-Up Session (Recommended — ignores ambient chat)", "wake_session")
-        self.interaction_mode_combo.addItem("Always-On Addressed (command filter gated)", "always_on_addressed")
-        self.interaction_mode_combo.addItem("Push-to-Talk Only (Ctrl+Space / Talk button)", "push_to_talk")
+        self.interaction_mode_combo = self._compact_combo(QComboBox())
+        self.interaction_mode_combo.addItem("Wake + Follow-Up", "wake_session")
+        self.interaction_mode_combo.addItem("Always-On Addressed", "always_on_addressed")
+        self.interaction_mode_combo.addItem("Push-to-Talk Only", "push_to_talk")
         cur_imode = str(self._prefs.get("voice_interaction_mode", "wake_session"))
         idx_im = self.interaction_mode_combo.findData(cur_imode)
         if idx_im >= 0:
             self.interaction_mode_combo.setCurrentIndex(idx_im)
 
         # Language Mode
-        self.language_mode_combo = QComboBox()
-        self.language_mode_combo.addItem("Bilingual: English + Egyptian Arabic (Code-Switching)", "bilingual")
-        self.language_mode_combo.addItem("English Only (en-US — fastest on-device)", "en-US")
+        self.language_mode_combo = self._compact_combo(QComboBox())
+        self.language_mode_combo.addItem("English + Egyptian Arabic", "bilingual")
+        self.language_mode_combo.addItem("English (en-US)", "en-US")
         self.language_mode_combo.addItem("Egyptian Arabic (ar-EG)", "ar-EG")
         cur_lmode = str(self._prefs.get("language_mode", "bilingual"))
         idx_lm = self.language_mode_combo.findData(cur_lmode)
@@ -312,10 +324,10 @@ class SettingsView(QWidget):
         self.wake_word_input = QLineEdit(str(self._prefs.get("wake_word", "Rivo")))
         self.wake_word_input.setPlaceholderText("Rivo")
 
-        self.wake_sens_combo = QComboBox()
-        self.wake_sens_combo.addItem("Strict (requires 'Hey Rivo' / 'يا ريفو')", "strict")
-        self.wake_sens_combo.addItem("Balanced (default — 'Rivo' or 'Hey Rivo')", "balanced")
-        self.wake_sens_combo.addItem("Sensitive (also detects mid-sentence 'Rivo')", "sensitive")
+        self.wake_sens_combo = self._compact_combo(QComboBox())
+        self.wake_sens_combo.addItem("Strict ('Hey Rivo')", "strict")
+        self.wake_sens_combo.addItem("Balanced ('Rivo')", "balanced")
+        self.wake_sens_combo.addItem("Sensitive (mid-sentence)", "sensitive")
         cur_sens = str(self._prefs.get("wake_sensitivity", "balanced"))
         idx_ws = self.wake_sens_combo.findData(cur_sens)
         if idx_ws >= 0:
@@ -328,15 +340,15 @@ class SettingsView(QWidget):
         self.vad_db_spin.setDecimals(1)
         self.vad_db_spin.setValue(float(self._prefs.get("vad_min_db", -42.0)))
         self.vad_db_spin.setSuffix(" dBFS")
-        self.vad_db_spin.setToolTip("Lower values hear quieter speech; noise floor adapts automatically above this floor.")
+        self.vad_db_spin.setToolTip("Lower values hear quieter speech.")
 
         self.silence_spin = QDoubleSpinBox()
         self.silence_spin.setRange(1.0, 4.5)
         self.silence_spin.setSingleStep(0.2)
         self.silence_spin.setDecimals(1)
         self.silence_spin.setValue(float(self._prefs.get("silence_endpoint_s", 2.0)))
-        self.silence_spin.setSuffix(" s (+1.2s mid-clause)")
-        self.silence_spin.setToolTip("How long Rivo waits in silence before finishing your command (auto-extends +1.2s if you pause mid-clause).")
+        self.silence_spin.setSuffix(" s")
+        self.silence_spin.setToolTip("Silence wait before finalizing speech (extends +1.2s mid-clause).")
 
         self.max_cmd_spin = QSpinBox()
         self.max_cmd_spin.setRange(30, 300)
@@ -348,46 +360,47 @@ class SettingsView(QWidget):
         self.chunk_spin.setRange(15, 35)
         self.chunk_spin.setSingleStep(5)
         self.chunk_spin.setValue(int(self._prefs.get("chunk_seconds", 25)))
-        self.chunk_spin.setSuffix(" s (3s overlap)")
+        self.chunk_spin.setSuffix(" s")
+        self.chunk_spin.setToolTip("Chunk length with 3s overlap for long commands.")
 
         self.session_ttl_spin = QSpinBox()
         self.session_ttl_spin.setRange(5, 90)
         self.session_ttl_spin.setSingleStep(5)
         self.session_ttl_spin.setValue(int(self._prefs.get("session_ttl_s", 20)))
         self.session_ttl_spin.setSuffix(" s")
-        self.session_ttl_spin.setToolTip("After Rivo replies, follow-up commands work without repeating 'Rivo' during this window.")
+        self.session_ttl_spin.setToolTip("Follow-up window without repeating the wake word.")
 
         # Legacy-compatible checkboxes mapped cleanly
-        self.always_on_cb = QCheckBox("Keep continuous listener active (required for Wake + Follow-Up or Always-On)")
+        self.always_on_cb = QCheckBox("Keep continuous listener active")
         self.always_on_cb.setChecked(bool(self._prefs.get("always_on_voice", False)))
 
-        self.bg_wake_only_cb = QCheckBox('Switch to wake-only when hidden in menu bar')
+        self.bg_wake_only_cb = QCheckBox("Use wake-only when hidden")
         self.bg_wake_only_cb.setChecked(bool(self._prefs.get("background_wake_only", True)))
 
-        self.wake_cb = QCheckBox('Enable background voice wake ("Rivo" / "Hey Rivo" / "يا ريفو")')
+        self.wake_cb = QCheckBox("Enable background wake word")
         self.wake_cb.setChecked(bool(self._prefs.get("wake_word_enabled", True)))
 
-        self.wake_prefix_cb = QCheckBox('Require explicit prefix ("Hey Rivo" / "OK Rivo")')
+        self.wake_prefix_cb = QCheckBox("Require explicit prefix ('Hey Rivo')")
         self.wake_prefix_cb.setChecked(bool(self._prefs.get("require_wake_prefix", False)))
 
-        self.barge_in_cb = QCheckBox('Allow spoken barge-in during replies ("Stop", "Wait", "استنى", "Stop, change the plan")')
+        self.barge_in_cb = QCheckBox("Allow voice interruption during replies")
         self.barge_in_cb.setChecked(bool(self._prefs.get("barge_in_enabled", True)))
 
-        self.hands_free_cb = QCheckBox("Hands-free auto-send after pause")
+        self.hands_free_cb = QCheckBox("Auto-send after pause")
         self.hands_free_cb.setChecked(bool(self._prefs.get("hands_free", True)))
 
-        self.tts_cb = QCheckBox("Speak Rivo responses aloud (auto-selects English or Arabic voice)")
+        self.tts_cb = QCheckBox("Enable text-to-speech")
         self.tts_cb.setChecked(bool(self._prefs.get("tts_enabled", True)))
 
-        self.speak_replies_cb = QCheckBox("Speak assistant replies aloud (off by default; replies still appear on screen)")
+        self.speak_replies_cb = QCheckBox("Speak replies aloud")
         self.speak_replies_cb.setChecked(bool(self._prefs.get("speak_replies", False)))
 
-        self.locale_combo = QComboBox()
+        self.locale_combo = self._compact_combo(QComboBox())
         self.locale_combo.setEditable(True)
         self.locale_combo.addItems(["en-US", "en-GB", "ar-EG", "ar-SA"])
         self.locale_combo.setCurrentText(str(self._prefs.get("locale", "en-US")))
 
-        self.voice_combo = QComboBox()
+        self.voice_combo = self._compact_combo(QComboBox())
         voices = list_available_voices()
         self.voice_combo.addItems(voices)
         cur_voice = str(self._prefs.get("voice", "Samantha"))
@@ -405,9 +418,9 @@ class SettingsView(QWidget):
         vc = rt.get("voice_coordinator") if rt else None
         cur_p = vc.personality if vc is not None else None
 
-        self.voice_tone_combo = QComboBox()
+        self.voice_tone_combo = self._compact_combo(QComboBox())
         for val, lbl in (
-            ("calm", "Calm (default)"),
+            ("calm", "Calm"),
             ("professional", "Professional"),
             ("friendly", "Friendly"),
             ("concise", "Concise"),
@@ -419,10 +432,10 @@ class SettingsView(QWidget):
         if idx_t >= 0:
             self.voice_tone_combo.setCurrentIndex(idx_t)
 
-        self.voice_verbosity_combo = QComboBox()
+        self.voice_verbosity_combo = self._compact_combo(QComboBox())
         for val, lbl in (
             ("minimal", "Minimal (1 sentence)"),
-            ("balanced", "Balanced (concise summary)"),
+            ("balanced", "Balanced"),
             ("detailed", "Detailed"),
         ):
             self.voice_verbosity_combo.addItem(lbl, val)
@@ -431,11 +444,11 @@ class SettingsView(QWidget):
         if idx_v >= 0:
             self.voice_verbosity_combo.setCurrentIndex(idx_v)
 
-        self.voice_progress_combo = QComboBox()
+        self.voice_progress_combo = self._compact_combo(QComboBox())
         for val, lbl in (
-            ("milestones", "Milestones Only (never mouse clicks)"),
-            ("summary_only", "Final Summary & Approvals Only"),
-            ("silent", "Silent Progress"),
+            ("milestones", "Milestones only"),
+            ("summary_only", "Summary and approvals"),
+            ("silent", "Silent"),
         ):
             self.voice_progress_combo.addItem(lbl, val)
         cur_prog = str(self._prefs.get("voice_progress_style") or (cur_p.progress_style if cur_p else "milestones"))
@@ -470,13 +483,13 @@ class SettingsView(QWidget):
 
         # Card 2: Optional Opt-In Speaker Verification & Local ASR Status
         sp_card, sp_lay = self._section_card(
-            "Optional Speaker Verification && Local ASR Engine",
-            "Speaker verification is strictly optional and disabled by default. Only compact numeric embeddings are stored (~/.rivo-private/voiceprints.json) — raw audio recordings are never kept.",
+            "Speaker Verification & Local ASR",
+            "Optional and disabled by default. Only numeric embeddings are stored locally; raw audio is never saved.",
         )
         sp_form = QFormLayout()
         sp_form.setSpacing(9)
 
-        self.speaker_verify_cb = QCheckBox("Verify my enrolled voice before executing commands (optional)")
+        self.speaker_verify_cb = QCheckBox("Verify enrolled voice")
         self.speaker_verify_cb.setChecked(bool(self._prefs.get("speaker_verification_enabled", False)))
 
         self.speaker_thresh_spin = QDoubleSpinBox()
@@ -485,20 +498,23 @@ class SettingsView(QWidget):
         self.speaker_thresh_spin.setDecimals(2)
         self.speaker_thresh_spin.setValue(float(self._prefs.get("speaker_verification_threshold", 0.72)))
 
-        self.speaker_status_lbl = QLabel("Voiceprint: Not enrolled · Disabled")
+        self.speaker_status_lbl = QLabel("Not enrolled · Disabled")
+        self.speaker_status_lbl.setWordWrap(True)
         self.speaker_status_lbl.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
 
-        self.asr_status_lbl = QLabel("Checking local ASR engines…")
+        self.asr_status_lbl = QLabel("Checking local ASR…")
+        self.asr_status_lbl.setWordWrap(True)
         self.asr_status_lbl.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
 
-        sp_form.addRow("Speaker Verification:", self.speaker_verify_cb)
-        sp_form.addRow("Match Threshold:", self.speaker_thresh_spin)
-        sp_form.addRow("Voiceprint Status:", self.speaker_status_lbl)
-        sp_form.addRow("Local ASR Engine:", self.asr_status_lbl)
+        sp_form.addRow("Verification:", self.speaker_verify_cb)
+        sp_form.addRow("Threshold:", self.speaker_thresh_spin)
+        sp_form.addRow("Voiceprint:", self.speaker_status_lbl)
+        sp_form.addRow("ASR Engine:", self.asr_status_lbl)
         sp_lay.addLayout(sp_form)
 
         sp_btns = QHBoxLayout()
-        self.enroll_voice_btn = QPushButton("Enroll My Voice (3 Samples)")
+        sp_btns.setSpacing(8)
+        self.enroll_voice_btn = QPushButton("Enroll Voice")
         self.enroll_voice_btn.setObjectName("secondaryBtn")
         self.enroll_voice_btn.clicked.connect(self._on_enroll_speaker_voice)
 
@@ -506,7 +522,7 @@ class SettingsView(QWidget):
         self.delete_voice_btn.setObjectName("dangerBtn")
         self.delete_voice_btn.clicked.connect(self._on_delete_speaker_voice)
 
-        test_btn = QPushButton("Check Mic && Speech Readiness")
+        test_btn = QPushButton("Check Readiness")
         test_btn.setObjectName("secondaryBtn")
         test_btn.clicked.connect(self._on_check_voice_readiness)
 
@@ -684,9 +700,10 @@ class SettingsView(QWidget):
         cl.addLayout(form)
 
         row = QHBoxLayout()
-        grant_btn = QPushButton("Grant / Reset Stale macOS Permissions…")
+        row.setSpacing(8)
+        grant_btn = QPushButton("Open Permissions")
         grant_btn.clicked.connect(self.grant_permissions_requested.emit)
-        ref_btn = QPushButton("Re-Check Now")
+        ref_btn = QPushButton("Check Again")
         ref_btn.setObjectName("secondaryBtn")
         ref_btn.clicked.connect(self.refresh_computer_access)
         row.addWidget(grant_btn)
@@ -823,9 +840,8 @@ class SettingsView(QWidget):
             self.refresh_voice_hardware()
             QMessageBox.information(
                 self,
-                "Voiceprint Enrolled",
-                "Your local numeric voiceprint has been saved (raw audio discarded). "
-                "Toggle 'Verify my enrolled voice' ON and click Save && Apply Settings to activate.",
+                "Voiceprint Saved",
+                "Voiceprint saved and raw audio discarded. Enable 'Verify enrolled voice' and click Save Settings to activate.",
             )
         except Exception as exc:
             QMessageBox.warning(self, "Enrollment Failed", str(exc))

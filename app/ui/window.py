@@ -493,7 +493,7 @@ class RivoMainWindow(QMainWindow):
         top_row.setContentsMargins(16, 0, 16, 0)
         top_row.setSpacing(8)
 
-        self.page_title_lbl = QLabel("Workspace")
+        self.page_title_lbl = QLabel("Chat")
         self.page_title_lbl.setStyleSheet("font-size: 14px; font-weight: 600;")
         self.status_label = QLabel("Ready")
         self.status_label.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_MUTED};")
@@ -657,7 +657,7 @@ class RivoMainWindow(QMainWindow):
             ("Organize Downloads", "Organize my Downloads folder (dry run only)"),
             ("Inspect active window", "What app and window are currently open on my screen?"),
             ("Find duplicates", "Find duplicate files in Downloads"),
-            ("System readiness", "check now"),
+            ("Check readiness", "check now"),
         )
         for idx, (label, prompt) in enumerate(chips_data):
             chip = QPushButton(label)
@@ -807,7 +807,7 @@ class RivoMainWindow(QMainWindow):
     def _navigate_to(self, nav_index: int) -> None:
         self.sidebar.set_active_nav(nav_index)
         titles = (
-            "Workspace",
+            "Chat",
             "Tasks",
             "Computer",
             "Files",
@@ -1696,7 +1696,7 @@ class RivoMainWindow(QMainWindow):
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
             self.voice_fsm.transition("idle", "No speech detected")
-            self._set_voice_visual_state("idle", "No speech detected — try again")
+            self._set_voice_visual_state("idle", "No speech detected. Press Talk to try again.")
             self._maybe_resume_wake_daemon()
             return
         self._route_spoken_command(cleaned)
@@ -1706,7 +1706,7 @@ class RivoMainWindow(QMainWindow):
         self._set_talk_btn_listening(False)
         self.voice_fsm.release_mic("push_to_talk")
         if self._mic_disabled_by_user:
-            self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+            self._set_voice_visual_state("idle", "Mic off. Press Talk to listen again.")
             return
         self.voice_fsm.transition("error", msg)
         self._set_voice_visual_state("error", msg)
@@ -1728,7 +1728,7 @@ class RivoMainWindow(QMainWindow):
         self.hud.set_level(0.0)
         self.voice_fsm.release_mic("push_to_talk")
         self.voice_fsm.transition("idle", "Microphone disabled by user")
-        self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+        self._set_voice_visual_state("idle", "Mic off. Press Talk to listen again.")
         self._sync_wake_indicators()
 
     def _on_speaking_changed(self, speaking: bool) -> None:
@@ -1736,17 +1736,17 @@ class RivoMainWindow(QMainWindow):
             self.voice_fsm.transition("speaking", "Speaking reply")
             if self._wake_enabled:
                 self.wake_daemon.pause()
-            self._set_voice_visual_state("speaking", "Speaking… use Stop Speaking or Esc to interrupt")
+            self._set_voice_visual_state("speaking", "Speaking. Press Stop or Esc to interrupt.")
         else:
             self.voice_session.touch()
             # Wake listening resumes through _maybe_resume_wake_daemon only after
             # the task worker has exited and only when the user has not muted mic.
             if self._mic_disabled_by_user:
                 self.voice_fsm.transition("idle", "Microphone disabled by user")
-                self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+                self._set_voice_visual_state("idle", "Mic off. Press Talk to listen again.")
             elif self.voice_session.is_active():
                 self.voice_fsm.transition("listening", "Follow-up session active")
-                self._set_voice_visual_state("listening", "Follow-up ready — continue speaking without repeating 'Rivo'")
+                self._set_voice_visual_state("listening", "Follow-up active. Speak without saying 'Rivo'.")
                 self.voice_bar.set_speaker_context("Session active", "ready")
             else:
                 self.voice_fsm.transition("idle", "Ready")
@@ -1768,9 +1768,9 @@ class RivoMainWindow(QMainWindow):
             self._mouse_takeover_timer.stop()
             play_sound_cue("handoff")
             self.pause_btn.setText("Resume")
-            self.activity_panel.set_status("paused", "Paused (User Control)")
-            self.tasks_view.set_active_task_state(status="paused", step_text=reason)
-            self._set_voice_visual_state("human_control", reason or "You have control")
+            self.activity_panel.set_status("paused", "Paused")
+            self.tasks_view.set_active_task_state(status="paused", step_text=reason or "Paused. Click Resume to continue.")
+            self._set_voice_visual_state("human_control", reason or "Paused. Click Resume to continue.")
         elif state in {"idle", "cancelled"}:
             self._mouse_takeover_timer.stop()
             self.overlay.set_handoff_state("idle", "")

@@ -43,7 +43,7 @@ class IntegrationsView(QWidget):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        sub = QLabel("Official OAuth connectors stored locally (0600). External sends always require approval.")
+        sub = QLabel("OAuth tokens stay local (0600). Sending email always requires approval.")
         sub.setWordWrap(True)
         sub.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY};")
 
@@ -203,10 +203,9 @@ class IntegrationsView(QWidget):
                 self.gmail_disconnect_btn.setEnabled(True)
                 self.oauth_url_input.setVisible(False)
             elif auth_status == "awaiting_callback":
-                self.gmail_badge.set_status("waiting_approval", "Awaiting OAuth")
+                self.gmail_badge.set_status("waiting_approval", "Awaiting Sign-In")
                 self.gmail_meta_lbl.setText(
-                    "Loopback OAuth listener is active. Open the consent URL below in your browser, "
-                    "approve the scopes, then click Refresh Status."
+                    "Waiting for browser sign-in. Open the link below, approve access, then click Refresh."
                 )
                 self.oauth_url_input.setText(str(auth_info.get("auth_url") or ""))
                 self.oauth_url_input.setVisible(True)
@@ -215,26 +214,23 @@ class IntegrationsView(QWidget):
             elif not configured:
                 self.gmail_badge.set_status("not_configured", "Not Configured")
                 self.gmail_meta_lbl.setText(
-                    str(
-                        st.get("configure_instructions")
-                        or "Set RIVO_GOOGLE_CLIENT_ID in your environment to enable Google OAuth."
-                    )
+                    "Google OAuth is not configured. Set RIVO_GOOGLE_CLIENT_ID and click Refresh."
                 )
-                self.gmail_connect_btn.setText("Connect Gmail (Requires Client ID)")
+                self.gmail_connect_btn.setText("Connect Gmail")
+                self.gmail_connect_btn.setToolTip("Set RIVO_GOOGLE_CLIENT_ID before connecting")
                 self.gmail_connect_btn.setEnabled(False)
                 self.gmail_disconnect_btn.setEnabled(False)
                 self.oauth_url_input.setVisible(False)
             else:
                 self.gmail_badge.set_status("pending", "Not Connected")
-                self.gmail_meta_lbl.setText(
-                    "Google OAuth client is configured. Click Connect Gmail to start local PKCE authorization."
-                )
+                self.gmail_meta_lbl.setText("Google OAuth is ready. Click Connect Gmail to sign in.")
                 self.gmail_connect_btn.setText("Connect Gmail")
+                self.gmail_connect_btn.setToolTip("")
                 self.gmail_connect_btn.setEnabled(True)
                 self.gmail_disconnect_btn.setEnabled(False)
                 if auth_status == "error" and auth_info.get("error"):
                     self.gmail_badge.set_status("error", "Auth Error")
-                    self.gmail_meta_lbl.setText(f"Last OAuth error: {auth_info['error']}")
+                    self.gmail_meta_lbl.setText(f"Sign-in failed: {auth_info['error']}. Click Connect Gmail to retry.")
 
         if cal is not None:
             cst = cal.status()
@@ -243,21 +239,17 @@ class IntegrationsView(QWidget):
             if ready:
                 self.cal_badge.set_status("ready", "Connected")
                 self.cal_meta_lbl.setText(
-                    f"Account: {cst.get('account_email') or 'connected'} · "
-                    "Capabilities: list_events (read), create_event (approval-gated + verified)"
+                    f"Account: {cst.get('account_email') or 'connected'} · Read and approval-gated event creation enabled."
                 )
                 self.cal_connect_btn.setText("Reconnect Gmail + Calendar")
                 self.cal_connect_btn.setEnabled(configured)
             elif not configured:
                 self.cal_badge.set_status("not_configured", "Not Configured")
-                self.cal_meta_lbl.setText("Set RIVO_GOOGLE_CLIENT_ID first to authorize Google Calendar.")
+                self.cal_meta_lbl.setText("Google OAuth is not configured. Set RIVO_GOOGLE_CLIENT_ID to connect Calendar.")
                 self.cal_connect_btn.setEnabled(False)
             else:
-                self.cal_badge.set_status("pending", "Scope Not Granted")
-                self.cal_meta_lbl.setText(
-                    "Calendar scope (calendar.events) is opt-in and not granted yet. "
-                    "Click below to authorize Gmail + Calendar."
-                )
+                self.cal_badge.set_status("pending", "Not Connected")
+                self.cal_meta_lbl.setText("Calendar access is not granted. Click Connect Gmail + Calendar to enable it.")
                 self.cal_connect_btn.setEnabled(True)
 
     def _on_connect(self, *, include_calendar: bool) -> None:

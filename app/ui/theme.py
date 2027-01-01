@@ -702,6 +702,7 @@ QPushButton#chipBtn:checked {{
 
 /* Checkboxes & Minimal Scrollbars */
 QCheckBox {{
+    background-color: transparent;
     spacing: 8px;
     color: {p.text_primary};
 }}

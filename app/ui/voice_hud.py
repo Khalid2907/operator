@@ -224,7 +224,7 @@ class FloatingVoiceHUD(QWidget):
         self.takeover_btn.setObjectName("hudIconBtn")
         self.takeover_btn.setFixedSize(28, 28)
         self.takeover_btn.setIconSize(QSize(13, 13))
-        self.takeover_btn.setToolTip("Pause & take control (Esc)")
+        self.takeover_btn.setToolTip("Pause task (Esc)")
         self.takeover_btn.setVisible(False)
         self.takeover_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.takeover_btn.clicked.connect(self.takeover_requested.emit)
@@ -267,7 +267,7 @@ class FloatingVoiceHUD(QWidget):
         self.expand_btn.setObjectName("hudIconBtn")
         self.expand_btn.setFixedSize(28, 28)
         self.expand_btn.setIconSize(QSize(14, 14))
-        self.expand_btn.setToolTip("Open Rivo window")
+        self.expand_btn.setToolTip("Open Rivo")
         self.expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.expand_btn.clicked.connect(self.open_window_requested.emit)
 

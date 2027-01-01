@@ -294,8 +294,8 @@ class InlineApprovalBanner(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        self.badge = StatusBadge("waiting_approval", "Approval Required")
-        self.title_lbl = QLabel("Authorization required")
+        self.badge = StatusBadge("waiting_approval", "Approval")
+        self.title_lbl = QLabel("Approve action")
         self.title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         self.digest_lbl = QLabel("")
         self.digest_lbl.setVisible(False)
@@ -323,7 +323,7 @@ class InlineApprovalBanner(QFrame):
         )
         lay.addWidget(self.details_lbl)
 
-        self.digest_notice_lbl = QLabel("Any edit or revision invalidates this approval digest and requires fresh confirmation.")
+        self.digest_notice_lbl = QLabel("Editing resets this approval and requires confirmation again.")
         self.digest_notice_lbl.setVisible(False)
         self.digest_notice_lbl.setStyleSheet(f"font-size: 11px; color: {RivoTokens.TEXT_MUTED};")
         lay.addWidget(self.digest_notice_lbl)
@@ -332,9 +332,9 @@ class InlineApprovalBanner(QFrame):
         rev_row = QHBoxLayout()
         rev_row.setSpacing(8)
         self.revision_input = QLineEdit()
-        self.revision_input.setPlaceholderText("Ask for a change before sending…")
+        self.revision_input.setPlaceholderText("Request a change before sending…")
         self.revision_input.setVisible(False)
-        self.revision_btn = QPushButton("Request Revision")
+        self.revision_btn = QPushButton("Revise")
         self.revision_btn.setObjectName("secondaryBtn")
         self.revision_btn.setVisible(False)
         self.revision_btn.clicked.connect(self._on_revision_clicked)
@@ -344,7 +344,7 @@ class InlineApprovalBanner(QFrame):
 
         btns = QHBoxLayout()
         btns.setSpacing(8)
-        self.approve_btn = QPushButton("Approve Once")
+        self.approve_btn = QPushButton("Approve")
         self.approve_btn.clicked.connect(lambda: self.decided.emit(True))
 
         self.always_btn = QPushButton("Trust for Session")
@@ -371,7 +371,7 @@ class InlineApprovalBanner(QFrame):
     def show_request(self, tool_name: str, summary_text: str, *, allow_trust: bool = True) -> None:
         self.current_digest = ""
         self.current_preview = {}
-        self.title_lbl.setText(f"Allow '{tool_name}'?")
+        self.title_lbl.setText(f"Approve '{tool_name}'")
         self.structured_lbl.setVisible(False)
         self.digest_lbl.setVisible(False)
         self.digest_notice_lbl.setVisible(False)
@@ -395,7 +395,7 @@ class InlineApprovalBanner(QFrame):
         self.current_digest = digest
         self.current_preview = prev
         is_email = tool_name in {"gmail_send_draft", "gmail_send_email"} or prev.get("action") == "send email"
-        self.title_lbl.setText("Review & Approve Email Send" if is_email else f"Allow '{tool_name}'?")
+        self.title_lbl.setText("Approve Email Send" if is_email else f"Approve '{tool_name}'")
         if digest:
             self.digest_lbl.setText(f"Digest: {digest}")
             self.digest_lbl.setVisible(True)
@@ -432,7 +432,7 @@ class InlineApprovalBanner(QFrame):
             self.revision_input.setVisible(True)
             self.revision_btn.setVisible(True)
         else:
-            self.approve_btn.setText("Approve Once")
+            self.approve_btn.setText("Approve")
             self.revision_input.setVisible(False)
             self.revision_btn.setVisible(False)
             if prev:
