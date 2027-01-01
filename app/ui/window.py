@@ -1090,8 +1090,17 @@ class RivoMainWindow(QMainWindow):
                 duration_ms=int(event.get("duration_ms", 3200)),
             )
         elif etype == "navigation_mode_changed":
-            self.overlay.set_navigation_mode(str(event.get("new_mode", "background")))
-            self.status_label.setText(f"Mode: {event.get('new_mode', 'background')} · {self._rt['model']}")
+            from app.computer.navigation_mode import NavigationMode
+
+            raw_mode = str(event.get("new_mode", "background"))
+            nav_map: dict[str, NavigationMode] = {
+                "dry-run": "dry-run",
+                "background": "background",
+                "drive": "drive",
+                "guide": "guide",
+            }
+            self.overlay.set_navigation_mode(nav_map.get(raw_mode, "background"))
+            self.status_label.setText(f"Mode: {raw_mode} · {self._rt['model']}")
 
     def _on_agent_finished(self, answer: str) -> None:
         if self._active_assistant_msg is None:

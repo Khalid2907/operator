@@ -129,7 +129,10 @@ def test_activity_panel_and_tasks_view_never_fake_verified_checkmarks(qapp: QApp
             "result": {"clicked": True},
         },
     )
-    card = panel.feed_container.itemAt(0).widget()
+    item = panel.feed_container.itemAt(0)
+    assert item is not None
+    card = item.widget()
+    assert card is not None
     badge = card.property("badgeRef")
     assert "Unverified" in badge.text()
 

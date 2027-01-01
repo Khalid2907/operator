@@ -21,12 +21,12 @@ from app.computer.task_queue import (
 class SplitTests(unittest.TestCase):
     def test_split_numbered_list(self) -> None:
         tl = split("1. open Calculator\n2. open Safari at example.com\n")
-        self.assertIsNotNone(tl)
+        assert tl is not None
         self.assertEqual(tl.items, ["open Calculator", "open Safari at example.com"])
 
     def test_split_bulleted_list_with_keep_going(self) -> None:
         tl = split("- first task\n- second task\nkeep going if one fails\n")
-        self.assertIsNotNone(tl)
+        assert tl is not None
         self.assertTrue(tl.keep_going)
         self.assertEqual(len(tl.items), 2)
 
@@ -40,7 +40,7 @@ class SplitTests(unittest.TestCase):
 
     def test_tasks_heading_is_a_list(self) -> None:
         tl = split("Tasks:\n1. open Calculator\n2. open Safari\n")
-        self.assertIsNotNone(tl)
+        assert tl is not None
         self.assertEqual(len(tl.items), 2)
 
     def test_too_many_items(self) -> None:

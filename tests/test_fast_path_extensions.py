@@ -43,7 +43,7 @@ class InstantCommandTests(unittest.TestCase):
     def test_scroll_notches(self) -> None:
         d = _FakeDesktop()
         r = self.run_phrase("scroll down 4", d)
-        self.assertIsNotNone(r)
+        assert r is not None
         self.assertEqual(r["action"], "instant_scroll")
         self.assertEqual(d.calls, [("scroll", 0, 160)])
 
@@ -56,7 +56,7 @@ class InstantCommandTests(unittest.TestCase):
     def test_scroll_page(self) -> None:
         d = _FakeDesktop()
         r = self.run_phrase("scroll down 2 pages", d)
-        self.assertIsNotNone(r)
+        assert r is not None
         self.assertEqual(r["action"], "instant_scroll_page")
         self.assertEqual(d.calls, [("scroll", 0, 1000)])
 
@@ -88,14 +88,14 @@ class InstantCommandTests(unittest.TestCase):
     def test_type_quoted(self) -> None:
         d = _FakeDesktop()
         r = self.run_phrase('type "see you at 5"', d)
-        self.assertIsNotNone(r)
+        assert r is not None
         self.assertEqual(r["action"], "instant_type")
         self.assertEqual(d.calls, [("type", "see you at 5")])
 
     def test_open_app(self) -> None:
         d = _FakeDesktop()
         r = self.run_phrase("open Calculator", d, perms=_FakePerms())
-        self.assertIsNotNone(r)
+        assert r is not None
         self.assertEqual(r["action"], "instant_focus_app")
         self.assertEqual(d.calls, [("focus", "Calculator")])
 

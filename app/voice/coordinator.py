@@ -400,7 +400,7 @@ class VoiceSessionCoordinator:
                 decision=decision,
             )
         if interruption.kind == "correction" and interruption.replacement_command:
-            if self.handoff is not None and self.handoff.is_agent_active():
+            if self.handoff is not None and self.handoff.state == "agent_acting":
                 self.handoff.inject_redirect(interruption.replacement_command)
                 return VoiceTurnOutcome(
                     action="redirected",

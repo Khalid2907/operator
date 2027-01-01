@@ -723,10 +723,18 @@ def register_computer_tools(
 
     def set_navigation_mode(mode: str) -> dict[str, Any]:
         """Switch the active navigation mode (Freefall: dry-run / background / drive / guide)."""
-        valid = {"dry-run", "background", "drive", "guide"}
-        if mode not in valid:
-            raise ValueError(f"unknown navigation mode {mode!r}; use one of {sorted(valid)}")
-        navigation.set_mode(mode, reason="set via set_navigation_mode tool")
+        from app.computer.navigation_mode import NavigationMode
+
+        mode_map: dict[str, NavigationMode] = {
+            "dry-run": "dry-run",
+            "background": "background",
+            "drive": "drive",
+            "guide": "guide",
+        }
+        typed_mode = mode_map.get(mode)
+        if typed_mode is None:
+            raise ValueError(f"unknown navigation mode {mode!r}; use one of {sorted(mode_map)}")
+        navigation.set_mode(typed_mode, reason="set via set_navigation_mode tool")
         return {
             "ok": True,
             "mode": navigation.mode,

@@ -461,17 +461,6 @@ class PermissionChecker:
         try:
             if self._approval_handler is not None:
                 approved = bool(self._approval_handler(tool_name, arguments))
-            else:
-                print(f"\n[APPROVAL REQUIRED] Tool: {tool_name} ({source})")
-                if preview:
-                    print(f"Preview: {preview}")
-                print(f"Arguments: {arguments}")
-                try:
-                    answer = input("Allow this action? [y/N/a(lways)]: ").strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    print("\n[SECURITY] Approval cancelled — action denied.")
-                    answer = ""
-            if self._approval_handler is not None:
                 if approved:
                     return PermissionDecision(
                         allowed=True,
@@ -489,6 +478,16 @@ class PermissionChecker:
                     approval_digest=digest,
                     capabilities=caps,
                 )
+
+            print(f"\n[APPROVAL REQUIRED] Tool: {tool_name} ({source})")
+            if preview:
+                print(f"Preview: {preview}")
+            print(f"Arguments: {arguments}")
+            try:
+                answer = input("Allow this action? [y/N/a(lways)]: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print("\n[SECURITY] Approval cancelled — action denied.")
+                answer = ""
 
             if answer in {"a", "always"}:
                 # Trusting a tool for the session NEVER bypasses hard capabilities above,

@@ -443,36 +443,39 @@ class PerceptionEngine:
                 except json.JSONDecodeError:
                     parsed = None
             if parsed and parsed.get("found") is not False:
-                try:
-                    gx = float(parsed.get("x"))
-                    gy = float(parsed.get("y"))
-                    if 0.0 <= gx <= 1000.0 and 0.0 <= gy <= 1000.0:
-                        try:
-                            resolved = _resolve_safe_path(shot_path, self.workspace_root)
-                            dims = _image_dimensions(resolved, runner=self._runner)
-                        except Exception:
-                            dims = {}
-                        width_px = int(dims.get("width_px") or 0)
-                        height_px = int(dims.get("height_px") or 0)
-                        if width_px > 0 and height_px > 0:
-                            px = {"x": gx / 1000.0 * width_px, "y": gy / 1000.0 * height_px}
-                            return {
-                                "found": True,
-                                "method": "vlm",
-                                "confidence": float(parsed.get("confidence") or 0.5),
-                                "matched_text": str(parsed.get("text") or ""),
-                                "image_path": shot_path,
-                                "display_scale": scale,
-                                "box_px": {"x": px["x"], "y": px["y"], "width": 0.0, "height": 0.0},
-                                "center_points": {
-                                    "x": round(px["x"] / scale, 1),
-                                    "y": round(px["y"] / scale, 1),
-                                },
-                                "vlm_analysis": analysis,
-                                "ax_note": ax_error or "Grounded via VLM coordinates (verify before trusting).",
-                            }
-                except (TypeError, ValueError):
-                    pass
+                raw_x = parsed.get("x")
+                raw_y = parsed.get("y")
+                if raw_x is not None and raw_y is not None:
+                    try:
+                        gx = float(raw_x)
+                        gy = float(raw_y)
+                        if 0.0 <= gx <= 1000.0 and 0.0 <= gy <= 1000.0:
+                            try:
+                                resolved = _resolve_safe_path(shot_path, self.workspace_root)
+                                dims = _image_dimensions(resolved, runner=self._runner)
+                            except Exception:
+                                dims = {}
+                            width_px = int(dims.get("width_px") or 0)
+                            height_px = int(dims.get("height_px") or 0)
+                            if width_px > 0 and height_px > 0:
+                                px = {"x": gx / 1000.0 * width_px, "y": gy / 1000.0 * height_px}
+                                return {
+                                    "found": True,
+                                    "method": "vlm",
+                                    "confidence": float(parsed.get("confidence") or 0.5),
+                                    "matched_text": str(parsed.get("text") or ""),
+                                    "image_path": shot_path,
+                                    "display_scale": scale,
+                                    "box_px": {"x": px["x"], "y": px["y"], "width": 0.0, "height": 0.0},
+                                    "center_points": {
+                                        "x": round(px["x"] / scale, 1),
+                                        "y": round(px["y"] / scale, 1),
+                                    },
+                                    "vlm_analysis": analysis,
+                                    "ax_note": ax_error or "Grounded via VLM coordinates (verify before trusting).",
+                                }
+                    except (TypeError, ValueError):
+                        pass
             return {
                 "found": False,
                 "method": "vlm_hint",

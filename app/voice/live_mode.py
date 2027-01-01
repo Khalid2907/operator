@@ -149,22 +149,28 @@ class LiveVoiceSession:
                 if self.handoff is not None and instruction:
                     self.handoff.inject_redirect(instruction)
                 elif self.run_goal is not None and instruction:
-                    def _run():
+                    goal_cb = self.run_goal
+
+                    def _run() -> None:
                         try:
-                            self.run_goal(instruction)
+                            goal_cb(instruction)
                         except Exception:  # noqa: BLE001
                             pass
+
                     threading.Thread(target=_run, daemon=True).start()
             else:
                 kind = "command"
                 handled = True
                 reason = "executing addressed command"
                 if self.run_goal is not None:
-                    def _run():
+                    goal_cb = self.run_goal
+
+                    def _run() -> None:
                         try:
-                            self.run_goal(text)
+                            goal_cb(text)
                         except Exception:  # noqa: BLE001
                             pass
+
                     threading.Thread(target=_run, daemon=True).start()
 
         turn = LiveTurn(

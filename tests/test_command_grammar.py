@@ -66,23 +66,21 @@ class _FakeDesktop(DesktopController):
 
 class ParsingTests(unittest.TestCase):
     def test_click_type_press(self) -> None:
-        cmds = parse_all(
+        cmds = [c for c in parse_all(
             "click 100 200\ntype \"hello\"\npress cmd+t\n", width=1440, height=900
-        )
-        verbs = [c.verb for c in cmds if isinstance(c, Command)]
-        self.assertEqual(verbs, ["click", "type", "press"])
+        ) if isinstance(c, Command)]
+        self.assertEqual([c.verb for c in cmds], ["click", "type", "press"])
         self.assertEqual(cmds[0].args, {"x": 100, "y": 200, "button": "left", "count": 1})
         self.assertEqual(cmds[1].args["text"], "hello")
         self.assertEqual(cmds[2].args["keys"], ("command", "t"))
 
     def test_scroll_drag_open_wait(self) -> None:
-        cmds = parse_all(
+        cmds = [c for c in parse_all(
             "scroll 500 400 0 -100\ndrag 10 10 200 200\nopen \"Safari\"\nwait 500\n",
             width=1440,
             height=900,
-        )
-        verbs = [c.verb for c in cmds if isinstance(c, Command)]
-        self.assertEqual(verbs, ["scroll", "drag", "open", "wait"])
+        ) if isinstance(c, Command)]
+        self.assertEqual([c.verb for c in cmds], ["scroll", "drag", "open", "wait"])
         self.assertEqual(cmds[0].args["dy"], -100)
         self.assertEqual(cmds[2].args["text"], "Safari")
         self.assertEqual(cmds[3].args["ms"], 500)
@@ -91,9 +89,9 @@ class ParsingTests(unittest.TestCase):
         elements = {1: {"id": 1, "role": "AXButton", "title": "Send", "enabled": True}}
         cmds = parse_all("press #1\ntype #2 \"text\"\n", width=1440, height=900, elements=elements)
         # press #1 ok; type #2 -> no element #2 rejected
-        self.assertIsInstance(cmds[0], Command)
+        assert isinstance(cmds[0], Command)
         self.assertEqual(cmds[0].verb, "el_press")
-        self.assertIsInstance(cmds[1], Rejected)
+        assert isinstance(cmds[1], Rejected)
         self.assertIn("no element #2", cmds[1].reason)
 
     def test_prose_ignored(self) -> None:
@@ -103,7 +101,7 @@ class ParsingTests(unittest.TestCase):
     def test_norm1000_conversion(self) -> None:
         # 500,500 on a 1000 grid of a 1440x900 frame -> 720,450
         cmds = parse_all("click 500 500", width=1440, height=900, space=NORM1000)
-        self.assertIsInstance(cmds[0], Command)
+        assert isinstance(cmds[0], Command)
         self.assertEqual(cmds[0].args, {"x": 720, "y": 450, "button": "left", "count": 1})
 
     def test_grid_to_frame(self) -> None:

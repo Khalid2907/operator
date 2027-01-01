@@ -239,8 +239,8 @@ def parse_line(
 
     if verb == "point" and re.match(_NUM, rest):
         pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
-        xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
-        if xy is None:
+        xy = _nums([pm.group(1), pm.group(2)], 2) if pm is not None else None
+        if pm is None or xy is None:
             return bad('point needs X Y: point X Y "label"')
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
@@ -396,6 +396,8 @@ def _element_line(
     n, tail = int(m.group(1)), m.group(2).strip()
     if not 1 <= n <= _MAX_ELEMENT_ID:
         return bad(f"no element #{n} in the table")
+    label: str | None = None
+    text: str = ""
     if verb == "point":
         label = _label(tail)
         if label is None:
@@ -491,8 +493,8 @@ def _draw_line(
 ) -> Parsed | None:
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
-        sub_verb = sub.group(1).lower() if sub else ""
-        if sub_verb not in {"box", "circle", "arrow", "highlight", "clear"}:
+        sub_verb = sub.group(1).lower() if sub is not None else ""
+        if sub is None or sub_verb not in {"box", "circle", "arrow", "highlight", "clear"}:
             return None if verb_word[0].isupper() else bad("ink needs a shape: box, circle, arrow, line, pen, clear")
         verb, rest = sub_verb, sub.group(2).strip()
 
@@ -596,7 +598,7 @@ class LineParser:
             if stripped:
                 self.prose.append(stripped)
             return []
-        if self.space == NORM1000 and isinstance(p, Command):
+        if self.space == NORM1000 and isinstance(p, Command) and self.width is not None and self.height is not None:
             p = grid_to_frame(p, self.width, self.height)
         self.count += 1
         return [p]

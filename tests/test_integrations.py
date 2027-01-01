@@ -10,6 +10,7 @@ import stat
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+import urllib.error
 import urllib.request
 
 import pytest

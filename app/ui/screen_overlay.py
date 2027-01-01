@@ -2,7 +2,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QLineF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -405,7 +405,7 @@ class ScreenOverlayHUD(QWidget):
             if d.kind == "circle":
                 painter.drawEllipse(QRectF(d.x - d.radius, d.y - d.radius, d.radius * 2, d.radius * 2))
             elif d.kind == "arrow":
-                painter.drawLine(d.x, d.y, d.x2, d.y2)
+                painter.drawLine(QLineF(d.x, d.y, d.x2, d.y2))
                 head = 9.0
                 dx = d.x2 - d.x
                 dy = d.y2 - d.y
@@ -413,8 +413,8 @@ class ScreenOverlayHUD(QWidget):
                 if length > 0:
                     ux, uy = dx / length, dy / length
                     nx, ny = -uy, ux
-                    painter.drawLine(d.x2, d.y2, d.x2 - head * ux + head * 0.38 * nx, d.y2 - head * uy - head * 0.38 * ny)
-                    painter.drawLine(d.x2, d.y2, d.x2 - head * ux - head * 0.38 * nx, d.y2 - head * uy + head * 0.38 * ny)
+                    painter.drawLine(QLineF(d.x2, d.y2, d.x2 - head * ux + head * 0.38 * nx, d.y2 - head * uy - head * 0.38 * ny))
+                    painter.drawLine(QLineF(d.x2, d.y2, d.x2 - head * ux - head * 0.38 * nx, d.y2 - head * uy + head * 0.38 * ny))
             elif d.kind == "highlight":
                 painter.drawRoundedRect(QRectF(d.x, d.y, d.width, d.height), 8, 8)
             if d.label:
