@@ -176,11 +176,14 @@ class RivoTokens:
     DURATION_SLOW_MS: Final[int] = 260
 
 
-# All 8 explicit voice states + legacy handoff aliases
+# All 11 explicit voice states + legacy handoff aliases
 VOICE_STATE_COLORS: Final[dict[str, str]] = {
     "idle": RivoTokens.FLOW_CYAN,
+    "wake_word_detected": RivoTokens.SIGNAL_MINT_BRIGHT,
     "listening": RivoTokens.SIGNAL_MINT,
+    "speech_detected": RivoTokens.SIGNAL_MINT_BRIGHT,
     "transcribing": RivoTokens.SIGNAL_MINT_BRIGHT,
+    "finalizing": RivoTokens.FLOW_CYAN_LIGHT,
     "understanding": RivoTokens.DEEP_FOCUS_LIGHT,
     "executing": RivoTokens.DEEP_FOCUS,
     "thinking": RivoTokens.DEEP_FOCUS,
@@ -422,7 +425,7 @@ QFrame#assistantMessageBlock {{
 }}
 
 /* Inputs, Dropdowns, Tables */
-QTextEdit, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QTableWidget {{
+QTextEdit, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget {{
     background-color: {p.bg_inset};
     border: 1px solid {p.border_default};
     border-radius: 8px;
@@ -443,7 +446,7 @@ QLineEdit#composerInput {{
     padding: 8px 6px;
     font-size: 14px;
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTextEdit:focus {{
     border: 1px solid {p.accent};
 }}
 QLineEdit#composerInput:focus {{

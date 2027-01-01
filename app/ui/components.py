@@ -131,10 +131,14 @@ class VoiceActivityBar(QFrame):
         )
         row.addWidget(self.state_badge)
 
-        self.transcript_lbl = QLabel("Always-on voice ready — speak naturally or press Ctrl+Space")
+        self.transcript_lbl = QLabel("Voice ready — say 'Rivo' or press Ctrl+Space")
         self.transcript_lbl.setStyleSheet(f"font-size: 12.5px; color: {RivoTokens.TEXT_SECONDARY};")
         self.transcript_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row.addWidget(self.transcript_lbl, stretch=1)
+
+        self.speaker_pill = StatusBadge("ready", "")
+        self.speaker_pill.setVisible(False)
+        row.addWidget(self.speaker_pill)
 
         self.stop_speak_btn = QPushButton("Stop Speaking")
         self.stop_speak_btn.setObjectName("ghostBtn")
@@ -177,6 +181,15 @@ class VoiceActivityBar(QFrame):
             self.transcript_lbl.setText(trimmed)
         self.stop_speak_btn.setVisible(state == "speaking")
         self.cancel_btn.setVisible(state in {"understanding", "executing", "thinking", "acting", "human_control"})
+
+    def set_speaker_context(self, text: str, status: str = "ready") -> None:
+        """Display active session / speaker count / verification indicator cleanly when relevant."""
+        clean = (text or "").strip()
+        if not clean:
+            self.speaker_pill.setVisible(False)
+            return
+        self.speaker_pill.set_status(status, clean)
+        self.speaker_pill.setVisible(True)
 
     def set_level(self, rms: float) -> None:
         self.visualizer.set_level(rms)

@@ -60,21 +60,30 @@ from app.ui.theme import (
     render_svg_pixmap,
 )
 from app.ui.voice_hud import FloatingVoiceHUD
+from app.voice.addressing import (
+    VoiceConversationSession,
+    VoiceInteractionMode,
+    WakeSensitivity,
+)
 from app.voice.background import (
     VoicePreferencesStore,
     is_launch_at_login_enabled,
     set_launch_at_login,
 )
+from app.voice.bilingual import LanguageMode
 from app.voice.commands import (
+    classify_interruption,
     detect_handoff_command,
     is_stop_command,
     parse_voice_approval,
     play_sound_cue,
 )
 from app.voice.fast_path import normalize_voice_transcript, try_instant_command
+from app.voice.speaker import SpeakerVerifier
+from app.voice.state_machine import VoiceStateMachine, VoiceStateTransition
 from app.voice.stt import MacOSSpeechRecognizer, VoiceEvent
 from app.voice.tts import VoiceSpeaker
-from app.voice.wake import WakeWordDaemon
+from app.voice.wake import ProcessedVoiceTurn, WakeWordDaemon
 
 DARK_STYLESHEET = RIVO_STYLESHEET
 _build_tray_icon = build_tray_status_icon
@@ -124,7 +133,7 @@ class AgentWorker(QThread):
 
 
 class VoiceListenerWorker(QThread):
-    """Streams live RMS audio levels and partial/final transcripts off the UI thread."""
+    """Streams live RMS audio levels, partial transcripts, and ephemeral WAV capture off the UI thread."""
 
     ready = Signal(str, bool)
     level_updated = Signal(float)
@@ -132,16 +141,26 @@ class VoiceListenerWorker(QThread):
     final_transcript = Signal(str)
     voice_error = Signal(str)
 
-    def __init__(self, recognizer: MacOSSpeechRecognizer, *, hands_free: bool = True) -> None:
+    def __init__(
+        self,
+        recognizer: MacOSSpeechRecognizer,
+        *,
+        hands_free: bool = True,
+        wake_daemon: WakeWordDaemon | None = None,
+    ) -> None:
         super().__init__()
         self.recognizer = recognizer
         self.hands_free = hands_free
+        self._wake_daemon = wake_daemon
 
     def run(self) -> None:
+        import tempfile
+
         error_seen = False
+        captured_audio_path = ""
 
         def _on_event(ev: VoiceEvent) -> None:
-            nonlocal error_seen
+            nonlocal error_seen, captured_audio_path
             if ev.type == "ready":
                 on_device = bool((ev.raw or {}).get("on_device", False))
                 locale = str((ev.raw or {}).get("locale", self.recognizer.locale))
@@ -150,12 +169,30 @@ class VoiceListenerWorker(QThread):
                 self.level_updated.emit(ev.rms)
             elif ev.type == "partial":
                 self.partial_transcript.emit(ev.text)
+            elif ev.type == "final" and ev.audio_path:
+                captured_audio_path = ev.audio_path
             elif ev.type == "error":
                 error_seen = True
                 self.voice_error.emit(ev.message or "Speech recognition error.")
 
         try:
-            text = self.recognizer.listen(on_event=_on_event, hands_free=self.hands_free)
+            with tempfile.TemporaryDirectory(prefix="rivo_ptt_") as td:
+                raw_text = self.recognizer.listen(
+                    on_event=_on_event,
+                    hands_free=self.hands_free,
+                    save_utterance_dir=Path(td),
+                )
+                text = raw_text if isinstance(raw_text, str) else raw_text[0]
+                if not error_seen and self._wake_daemon is not None and captured_audio_path:
+                    turn = self._wake_daemon.process_captured_utterance(
+                        text,
+                        audio_path=captured_audio_path,
+                        push_to_talk=True,
+                    )
+                    if not turn.decision.addressed:
+                        self.voice_error.emit(f"Voice rejected: {turn.decision.reason}")
+                        return
+                    text = turn.command or turn.transcript
             if not error_seen:
                 self.final_transcript.emit(text)
         except Exception as exc:
@@ -179,9 +216,12 @@ class HandoffSignalBridge(QObject):
 class WakeSignalBridge(QObject):
     wake_detected = Signal(str, str, str)
     utterance_detected = Signal(str)
+    barge_in_received = Signal(str)
     partial_received = Signal(str)
     level_received = Signal(float)
     state_changed = Signal(str)
+    fsm_state_changed = Signal(str, str)
+    speaker_badge_changed = Signal(str, str)
     wake_error = Signal(str)
 
 
@@ -208,9 +248,12 @@ class RivoMainWindow(QMainWindow):
         self.wake_bridge = WakeSignalBridge()
         self.wake_bridge.wake_detected.connect(self._on_wake_word_triggered)
         self.wake_bridge.utterance_detected.connect(self._on_live_utterance)
+        self.wake_bridge.barge_in_received.connect(self._on_barge_in_received)
         self.wake_bridge.partial_received.connect(self._on_live_partial)
         self.wake_bridge.level_received.connect(self._on_live_level)
         self.wake_bridge.state_changed.connect(self._on_wake_state_changed)
+        self.wake_bridge.fsm_state_changed.connect(self._on_fsm_state_changed)
+        self.wake_bridge.speaker_badge_changed.connect(self._on_speaker_badge_changed)
         self.wake_bridge.wake_error.connect(self._on_wake_error)
 
         self.overlay = ScreenOverlayHUD()
@@ -248,9 +291,19 @@ class RivoMainWindow(QMainWindow):
         self._reduced_motion: bool = bool(prefs.get("reduced_motion", False))
         self._notifications_enabled: bool = bool(prefs.get("notifications_enabled", True))
         self._run_in_background: bool = bool(prefs.get("run_in_background", True))
-        self._always_on_voice: bool = bool(prefs.get("always_on_voice", True))
+        self._voice_interaction_mode: VoiceInteractionMode = str(
+            prefs.get("voice_interaction_mode", "wake_session")
+        )  # type: ignore[assignment]
+        self._language_mode: LanguageMode = str(prefs.get("language_mode", "bilingual"))  # type: ignore[assignment]
+        self._wake_sensitivity: WakeSensitivity = str(prefs.get("wake_sensitivity", "balanced"))  # type: ignore[assignment]
+        self._wake_word: str = str(prefs.get("wake_word", "Rivo"))
+        self._barge_in_enabled: bool = bool(prefs.get("barge_in_enabled", True))
+        self._always_on_voice: bool = self._voice_interaction_mode == "always_on_addressed"
         self._background_wake_only: bool = bool(prefs.get("background_wake_only", True))
-        self._wake_enabled: bool = bool(prefs.get("wake_word_enabled", True)) or self._always_on_voice
+        self._wake_enabled: bool = (
+            bool(prefs.get("wake_word_enabled", True))
+            and self._voice_interaction_mode != "push_to_talk"
+        )
         self._require_wake_prefix: bool = bool(prefs.get("require_wake_prefix", False))
         self._auto_send_voice: bool = bool(prefs.get("hands_free", True))
         self._wake_state: str = "stopped"
@@ -267,15 +320,29 @@ class RivoMainWindow(QMainWindow):
         if agent is not None:
             agent.max_steps = int(prefs.get("max_steps", 14))
 
+        # Explicit 11-state Voice FSM, Conversational Turn Session & Optional Speaker Verifier
+        self.voice_fsm = VoiceStateMachine("idle")
+        self.voice_fsm.subscribe(self._on_fsm_transition_threadsafe)
+        self.voice_session = VoiceConversationSession(ttl_seconds=float(prefs.get("session_ttl_s", 20)))
+        self.speaker_verifier = SpeakerVerifier(
+            self._rt["vault"].root / "voiceprints.json",
+            enabled=bool(prefs.get("speaker_verification_enabled", False)),
+            threshold=float(prefs.get("speaker_verification_threshold", 0.72)),
+        )
+
         self.speaker = VoiceSpeaker(
             enabled=bool(prefs.get("tts_enabled", True)),
             voice=str(prefs.get("voice", "Samantha")),
+            arabic_voice=str(prefs.get("arabic_voice", "Majed")),
             rate_wpm=int(prefs.get("rate_wpm", 195)),
             on_state_change=self.speaker_bridge.speaking_changed.emit,
         )
         self.recognizer = MacOSSpeechRecognizer(
             locale=str(prefs.get("locale", "en-US")),
-            silence_seconds=1.1,
+            silence_seconds=float(prefs.get("silence_endpoint_s", 2.0)),
+            max_seconds=float(prefs.get("max_command_seconds", 180)),
+            vad_min_db=float(prefs.get("vad_min_db", -42.0)),
+            mic_uid=str(prefs.get("mic_uid", "")),
         )
         start_mode = (
             "open"
@@ -286,13 +353,24 @@ class RivoMainWindow(QMainWindow):
             self.recognizer,
             on_wake=lambda m: self.wake_bridge.wake_detected.emit(m.matched_phrase, m.command, m.transcript),
             on_utterance=self.wake_bridge.utterance_detected.emit,
+            on_barge_in=self.wake_bridge.barge_in_received.emit,
+            on_turn_processed=self._on_voice_turn_processed_bg,
             on_partial=self.wake_bridge.partial_received.emit,
             on_level=self.wake_bridge.level_received.emit,
             on_state=self.wake_bridge.state_changed.emit,
             on_error=self.wake_bridge.wake_error.emit,
             echo_checker=self.speaker.is_own_echo,
             require_prefix=self._require_wake_prefix,
+            wake_sensitivity=self._wake_sensitivity,
+            custom_wake_word=self._wake_word,
+            interaction_mode=self._voice_interaction_mode,
+            language_mode=self._language_mode,
             initial_mode=start_mode,
+            session=self.voice_session,
+            verifier=self.speaker_verifier,
+            state_machine=self.voice_fsm,
+            chunk_seconds=float(prefs.get("chunk_seconds", 25)),
+            barge_in_enabled=self._barge_in_enabled,
         )
 
         self._build_ui(prefs)
@@ -991,10 +1069,12 @@ class RivoMainWindow(QMainWindow):
         self._scroll_chat_to_bottom()
         self.tasks_view.refresh()
 
+        self.voice_session.record_assistant_reply(answer)
         if self.speaker.enabled:
             self.speaker.speak(answer)
         else:
-            self._set_voice_visual_state("idle", "Ready — speak naturally or type a command")
+            self.voice_fsm.transition("listening" if self.voice_session.is_active() else "idle", "Ready for follow-up")
+            self._set_voice_visual_state("idle", "Ready — speak a follow-up or type a command")
             self._maybe_resume_wake_daemon()
 
     def _on_agent_failed(self, error: str) -> None:
@@ -1289,6 +1369,58 @@ class RivoMainWindow(QMainWindow):
         else:
             self._set_voice_visual_state("listening", "Listening…")
 
+    def _on_fsm_transition_threadsafe(self, ev: VoiceStateTransition) -> None:
+        self.wake_bridge.fsm_state_changed.emit(ev.new_state, ev.reason)
+
+    def _on_fsm_state_changed(self, state: str, reason: str) -> None:
+        if state in {"wake_word_detected", "speech_detected", "finalizing"}:
+            self._set_voice_visual_state(state, reason)
+
+    def _on_voice_turn_processed_bg(self, turn: ProcessedVoiceTurn) -> None:
+        parts: list[str] = []
+        status = "ready"
+        if turn.diarization is not None and turn.diarization.speaker_count > 1:
+            parts.append(f"{turn.diarization.speaker_count} speakers")
+            status = "waiting_approval"
+        if turn.verification is not None and turn.verification.status == "verified":
+            parts.append("Verified")
+        elif turn.verification is not None and turn.verification.status == "rejected":
+            parts.append("Other speaker")
+            status = "paused"
+        elif self.voice_session.is_active():
+            parts.append("Session active")
+        self.wake_bridge.speaker_badge_changed.emit(" · ".join(parts), status)
+
+    def _on_speaker_badge_changed(self, text: str, status: str) -> None:
+        self.voice_bar.set_speaker_context(text, status)
+
+    def _on_barge_in_received(self, transcript: str) -> None:
+        """Real-time spoken barge-in during TTS or active execution ('Stop', 'Wait', 'استنى', 'Stop, change the plan')."""
+        cleaned = normalize_voice_transcript(transcript)
+        if not cleaned:
+            return
+        self.speaker.stop()
+        intr = classify_interruption(cleaned)
+        if intr.kind == "cancel":
+            self.voice_fsm.interrupt(f"Barge-in cancel: {cleaned}")
+            self._on_cancel_task_requested()
+            return
+        if intr.kind == "pause":
+            self.voice_fsm.interrupt(f"Barge-in pause: {cleaned}")
+            handoff: HandoffController | None = self._rt.get("handoff")
+            if handoff is not None and handoff.is_acting():
+                handoff.human_takeover(f"Voice pause ('{cleaned}')")
+            else:
+                self._set_voice_visual_state("interrupted", "Paused — listening for your next instruction")
+            return
+        if intr.kind == "correction" and intr.replacement_command:
+            self.voice_fsm.interrupt(f"Correction: {intr.replacement_command}")
+            if self._worker is not None and self._worker.isRunning():
+                self._on_cancel_task_requested()
+            self._route_spoken_command(intr.replacement_command)
+            return
+        self._route_spoken_command(cleaned)
+
     def _route_spoken_command(self, cleaned: str) -> None:
         if self._pending_approval:
             verdict = parse_voice_approval(cleaned)
@@ -1296,8 +1428,28 @@ class RivoMainWindow(QMainWindow):
                 self._resolve_approval(verdict == "approve")
                 return
 
-        if is_stop_command(cleaned):
-            self._on_interrupt()
+        # Structured bilingual interruption & correction classifier (pure cancel / pause / pivot)
+        intr = classify_interruption(cleaned)
+        if intr.kind == "cancel":
+            self.voice_fsm.interrupt(f"Cancel: {cleaned}")
+            self._on_cancel_task_requested()
+            return
+        if intr.kind == "pause":
+            self.speaker.stop()
+            handoff_p: HandoffController | None = self._rt.get("handoff")
+            if handoff_p is not None and handoff_p.is_acting():
+                handoff_p.human_takeover(f"Voice hold ('{cleaned}')")
+            else:
+                self._set_voice_visual_state("interrupted", "Holding — say continue or give a new instruction")
+            return
+        if intr.kind == "correction" and intr.replacement_command:
+            self.speaker.stop()
+            self.voice_fsm.interrupt(f"Pivot: {intr.replacement_command}")
+            if self._worker is not None and self._worker.isRunning():
+                self._on_cancel_task_requested()
+            cleaned = intr.replacement_command
+
+        if not self.voice_fsm.should_accept_final(cleaned):
             return
 
         handoff: HandoffController | None = self._rt.get("handoff")
@@ -1315,6 +1467,7 @@ class RivoMainWindow(QMainWindow):
             handoff.inject_redirect(cleaned)
             return
 
+        self.voice_fsm.transition("understanding", cleaned[:80])
         self.prompt_input.setText(cleaned)
         self._on_send_clicked()
 
@@ -1326,10 +1479,16 @@ class RivoMainWindow(QMainWindow):
             return
         if self._wake_enabled:
             self.wake_daemon.pause()
+        self.voice_fsm.force_claim_mic("push_to_talk")
+        self.voice_fsm.transition("listening", "Push-to-Talk active")
         play_sound_cue("start")
         self.talk_btn.setText("Stop Mic")
-        self._set_voice_visual_state("listening", "Listening… speak now")
-        self._voice_worker = VoiceListenerWorker(self.recognizer, hands_free=self._auto_send_voice)
+        self._set_voice_visual_state("listening", "Listening… speak naturally (pause freely between phrases)")
+        self._voice_worker = VoiceListenerWorker(
+            self.recognizer,
+            hands_free=self._auto_send_voice,
+            wake_daemon=self.wake_daemon,
+        )
         self._voice_worker.level_updated.connect(lambda r: (self.voice_bar.set_level(r), self.hud.set_level(r)))
         self._voice_worker.partial_transcript.connect(lambda t: self._set_voice_visual_state("transcribing", t))
         self._voice_worker.final_transcript.connect(self._on_voice_final)
@@ -1338,8 +1497,10 @@ class RivoMainWindow(QMainWindow):
 
     def _on_voice_final(self, transcript: str) -> None:
         self.talk_btn.setText("Talk")
+        self.voice_fsm.release_mic("push_to_talk")
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
+            self.voice_fsm.transition("idle", "No speech detected")
             self._set_voice_visual_state("idle", "No speech detected — try again")
             self._maybe_resume_wake_daemon()
             return
@@ -1348,16 +1509,30 @@ class RivoMainWindow(QMainWindow):
 
     def _on_voice_error(self, msg: str) -> None:
         self.talk_btn.setText("Talk")
+        self.voice_fsm.release_mic("push_to_talk")
+        self.voice_fsm.transition("error", msg)
         self._set_voice_visual_state("error", msg)
         self._maybe_resume_wake_daemon()
 
     def _on_speaking_changed(self, speaking: bool) -> None:
         if speaking:
+            self.voice_fsm.transition("speaking", "Speaking reply")
             if self._wake_enabled:
-                self.wake_daemon.pause()
-            self._set_voice_visual_state("speaking", "Speaking… press Esc or Stop Speaking to interrupt")
+                # Keep lightweight barge-in listening armed instead of going deaf during TTS!
+                self.wake_daemon.enter_barge_in_mode()
+            self._set_voice_visual_state("speaking", "Speaking… say 'Stop' / 'استنى' or press Esc to interrupt")
         else:
-            self._set_voice_visual_state("idle", "Ready")
+            self.voice_session.touch()
+            if self._wake_enabled:
+                self.wake_daemon.exit_barge_in_mode()
+            if self.voice_session.is_active():
+                self.voice_fsm.transition("listening", "Follow-up session active")
+                self._set_voice_visual_state("listening", "Follow-up ready — continue speaking without repeating 'Rivo'")
+                self.voice_bar.set_speaker_context("Session active", "ready")
+            else:
+                self.voice_fsm.transition("idle", "Ready")
+                self._set_voice_visual_state("idle", "Ready")
+                self.voice_bar.set_speaker_context("")
             self._maybe_resume_wake_daemon()
 
     def _on_handoff_state_changed(self, state_str: str, reason: str) -> None:
@@ -1486,19 +1661,53 @@ class RivoMainWindow(QMainWindow):
         self._apply_reduced_motion(bool(cfg.get("reduced_motion", False)))
         self._notifications_enabled = bool(cfg.get("notifications_enabled", True))
         self._run_in_background = bool(cfg.get("run_in_background", True))
-        self._always_on_voice = bool(cfg.get("always_on_voice", True))
+        self._voice_interaction_mode = str(cfg.get("voice_interaction_mode", "wake_session"))  # type: ignore[assignment]
+        self._language_mode = str(cfg.get("language_mode", "bilingual"))  # type: ignore[assignment]
+        self._wake_sensitivity = str(cfg.get("wake_sensitivity", "balanced"))  # type: ignore[assignment]
+        self._wake_word = str(cfg.get("wake_word", "Rivo"))
+        self._barge_in_enabled = bool(cfg.get("barge_in_enabled", True))
+        self._always_on_voice = self._voice_interaction_mode == "always_on_addressed"
         self._background_wake_only = bool(cfg.get("background_wake_only", True))
         self._require_wake_prefix = bool(cfg.get("require_wake_prefix", False))
         self._auto_send_voice = bool(cfg.get("hands_free", True))
-        new_wake = bool(cfg.get("wake_word_enabled", True)) or self._always_on_voice
+        new_wake = bool(cfg.get("wake_word_enabled", True)) and self._voice_interaction_mode != "push_to_talk"
 
         new_locale = str(cfg.get("locale") or "en-US")
-        locale_changed = new_locale != self.recognizer.locale
+        new_silence = float(cfg.get("silence_endpoint_s", 2.0))
+        new_max_secs = float(cfg.get("max_command_seconds", 180))
+        new_vad_db = float(cfg.get("vad_min_db", -42.0))
+        new_mic_uid = str(cfg.get("mic_uid", ""))
+        audio_restart_needed = (
+            new_locale != self.recognizer.locale
+            or abs(new_silence - self.recognizer.silence_seconds) > 0.05
+            or abs(new_max_secs - self.recognizer.max_seconds) > 1.0
+            or abs(new_vad_db - self.recognizer.vad_min_db) > 0.5
+            or new_mic_uid != self.recognizer.mic_uid
+        )
         self.recognizer.locale = new_locale
+        self.recognizer.silence_seconds = new_silence
+        self.recognizer.max_seconds = new_max_secs
+        self.recognizer.vad_min_db = new_vad_db
+        self.recognizer.mic_uid = new_mic_uid
+
         self.wake_daemon.require_prefix = self._require_wake_prefix
+        self.wake_daemon.configure_intelligence(
+            interaction_mode=self._voice_interaction_mode,
+            language_mode=self._language_mode,
+            wake_sensitivity=self._wake_sensitivity,
+            custom_wake_word=self._wake_word,
+            session_ttl_s=float(cfg.get("session_ttl_s", 20)),
+            chunk_seconds=float(cfg.get("chunk_seconds", 25)),
+            barge_in_enabled=self._barge_in_enabled,
+        )
+        self.speaker_verifier.configure(
+            enabled=bool(cfg.get("speaker_verification_enabled", False)),
+            threshold=float(cfg.get("speaker_verification_threshold", 0.72)),
+        )
         self.speaker.configure(
             enabled=bool(cfg.get("tts_enabled", True)),
             voice=str(cfg.get("voice") or "Samantha"),
+            arabic_voice=str(cfg.get("arabic_voice") or "Majed"),
             rate_wpm=int(cfg.get("rate_wpm", 195)),
         )
         self.voice_bar.set_muted(not self.speaker.enabled)
@@ -1515,7 +1724,7 @@ class RivoMainWindow(QMainWindow):
         self.wake_daemon.set_mode("open" if self._always_on_voice else "wake")
         if new_wake != self._wake_enabled:
             self._set_wake_enabled(new_wake)
-        elif new_wake and locale_changed and os.getenv("QT_QPA_PLATFORM") != "offscreen":
+        elif new_wake and audio_restart_needed and os.getenv("QT_QPA_PLATFORM") != "offscreen":
             self.wake_daemon.restart()
 
         self.quick_model_combo.blockSignals(True)

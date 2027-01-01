@@ -16,17 +16,20 @@ from app.ui.theme import APP_ICON_SVG, VOICE_STATE_COLORS, RivoTokens, render_sv
 
 STATE_COLORS: dict[str, str] = dict(VOICE_STATE_COLORS)
 
-# Canonical 8 voice states plus legacy aliases mapped cleanly
+# Canonical 11 voice states plus legacy aliases mapped cleanly
 VOICE_STATE_TITLES: dict[str, str] = {
     "idle": "IDLE • Ready",
-    "listening": "LISTENING • Speak now…",
-    "transcribing": "TRANSCRIBING • Capturing speech…",
+    "wake_word_detected": "WAKE DETECTED • Listening for command…",
+    "listening": "LISTENING • Speak naturally…",
+    "speech_detected": "SPEECH DETECTED • Capturing audio…",
+    "transcribing": "TRANSCRIBING • Live streaming…",
+    "finalizing": "FINALIZING • Verifying complete command…",
     "understanding": "UNDERSTANDING • Planning response…",
     "executing": "EXECUTING • Controlling tools…",
     "thinking": "UNDERSTANDING • Reasoning…",
     "acting": "EXECUTING • Esc or mouse move to take over",
     "human_control": "YOU HAVE CONTROL • Say 'continue' or click Hand Back",
-    "speaking": "SPEAKING • Click Talk or Esc to interrupt",
+    "speaking": "SPEAKING • Say 'Stop' or press Esc to interrupt",
     "interrupted": "INTERRUPTED • Ready for next instruction",
     "approval": "WAITING APPROVAL • Say approve/deny or click",
     "error": "ERROR • Check microphone or permissions",
@@ -55,7 +58,7 @@ class VoiceVisualizerWidget(QWidget):
 
     def set_state(self, state: str) -> None:
         self._state = state if state in STATE_COLORS else "idle"
-        if self._state not in {"listening", "transcribing"}:
+        if self._state not in {"listening", "wake_word_detected", "speech_detected", "transcribing", "finalizing"}:
             self._rms = 0.0
         self.update()
 
@@ -68,8 +71,11 @@ class VoiceVisualizerWidget(QWidget):
             return
         self._phase = (self._phase + 0.18) % (math.tau * 10)
         if self._state in {
+            "wake_word_detected",
             "listening",
+            "speech_detected",
             "transcribing",
+            "finalizing",
             "understanding",
             "executing",
             "thinking",
@@ -86,7 +92,7 @@ class VoiceVisualizerWidget(QWidget):
         base = QColor(STATE_COLORS.get(self._state, RivoTokens.FLOW_CYAN))
         cy = self.height() / 2.0
         cx = 13.0 if self._compact else 16.0
-        is_mic_live = self._state in {"listening", "transcribing"}
+        is_mic_live = self._state in {"listening", "wake_word_detected", "speech_detected", "transcribing"}
 
         # Status orb with subtle halo (zero fake bounce when idle/interrupted/error)
         pulse = 0.5 if self._reduced_motion else (0.5 + 0.5 * math.sin(self._phase))
@@ -309,7 +315,7 @@ class FloatingVoiceHUD(QWidget):
 
     def set_voice_state(self, state: str, subtitle: str = "") -> None:
         self.visualizer.set_state(state)
-        self._listening = state in {"listening", "transcribing"}
+        self._listening = state in {"listening", "wake_word_detected", "speech_detected", "transcribing", "finalizing"}
         self.state_label.setText(VOICE_STATE_TITLES.get(state, "Rivo"))
         color = STATE_COLORS.get(state, RivoTokens.FLOW_CYAN)
         self.state_label.setStyleSheet(f"font-size: 10.5px; font-weight: 700; letter-spacing: 0.5px; color: {color};")

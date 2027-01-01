@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -130,6 +131,8 @@ class SettingsView(QWidget):
             self.stack.setCurrentIndex(row)
             if row == 1:
                 self.refresh_model_status()
+            elif row == 2:
+                self.refresh_voice_hardware()
             elif row == 3:
                 self.refresh_autonomy_state()
             elif row == 4:
@@ -267,29 +270,115 @@ class SettingsView(QWidget):
     def _build_voice_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setContentsMargins(0, 0, 8, 12)
         lay.setSpacing(12)
 
-        card, cl = self._section_card("Voice & Speech", "On-device Apple Speech recognition, always-on open mic, wake word, and macOS voice replies.")
+        card, cl = self._section_card(
+            "Voice Capture, Addressing & Long-Form Speech",
+            "Adaptive noise-floor VAD, clause-aware endpointing (no premature cutoffs), CoreAudio microphone selection, and bilingual EN + Egyptian Arabic support.",
+        )
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setSpacing(9)
 
-        self.always_on_cb = QCheckBox("Always-on live voice (speak naturally — no Talk button required)")
-        self.always_on_cb.setChecked(bool(self._prefs.get("always_on_voice", True)))
+        # Microphone selector (real CoreAudio devices)
+        mic_row = QHBoxLayout()
+        self.mic_combo = QComboBox()
+        self.mic_combo.addItem("System Default Microphone", "")
+        self.mic_refresh_btn = QPushButton("Refresh")
+        self.mic_refresh_btn.setObjectName("secondaryBtn")
+        self.mic_refresh_btn.clicked.connect(self.refresh_voice_hardware)
+        mic_row.addWidget(self.mic_combo, stretch=1)
+        mic_row.addWidget(self.mic_refresh_btn)
 
-        self.bg_wake_only_cb = QCheckBox('Switch to "Hey Rivo" wake-only when hidden in menu bar')
+        # Voice Interaction Mode
+        self.interaction_mode_combo = QComboBox()
+        self.interaction_mode_combo.addItem("Wake + Follow-Up Session (Recommended — ignores ambient chat)", "wake_session")
+        self.interaction_mode_combo.addItem("Always-On Addressed (command filter gated)", "always_on_addressed")
+        self.interaction_mode_combo.addItem("Push-to-Talk Only (Ctrl+Space / Talk button)", "push_to_talk")
+        cur_imode = str(self._prefs.get("voice_interaction_mode", "wake_session"))
+        idx_im = self.interaction_mode_combo.findData(cur_imode)
+        if idx_im >= 0:
+            self.interaction_mode_combo.setCurrentIndex(idx_im)
+
+        # Language Mode
+        self.language_mode_combo = QComboBox()
+        self.language_mode_combo.addItem("Bilingual: English + Egyptian Arabic (Code-Switching)", "bilingual")
+        self.language_mode_combo.addItem("English Only (en-US — fastest on-device)", "en-US")
+        self.language_mode_combo.addItem("Egyptian Arabic (ar-EG)", "ar-EG")
+        cur_lmode = str(self._prefs.get("language_mode", "bilingual"))
+        idx_lm = self.language_mode_combo.findData(cur_lmode)
+        if idx_lm >= 0:
+            self.language_mode_combo.setCurrentIndex(idx_lm)
+
+        # Wake word & sensitivity
+        self.wake_word_input = QLineEdit(str(self._prefs.get("wake_word", "Rivo")))
+        self.wake_word_input.setPlaceholderText("Rivo")
+
+        self.wake_sens_combo = QComboBox()
+        self.wake_sens_combo.addItem("Strict (requires 'Hey Rivo' / 'يا ريفو')", "strict")
+        self.wake_sens_combo.addItem("Balanced (default — 'Rivo' or 'Hey Rivo')", "balanced")
+        self.wake_sens_combo.addItem("Sensitive (also detects mid-sentence 'Rivo')", "sensitive")
+        cur_sens = str(self._prefs.get("wake_sensitivity", "balanced"))
+        idx_ws = self.wake_sens_combo.findData(cur_sens)
+        if idx_ws >= 0:
+            self.wake_sens_combo.setCurrentIndex(idx_ws)
+
+        # Adaptive VAD & Long-Command Timing Controls
+        self.vad_db_spin = QDoubleSpinBox()
+        self.vad_db_spin.setRange(-60.0, -25.0)
+        self.vad_db_spin.setSingleStep(1.0)
+        self.vad_db_spin.setDecimals(1)
+        self.vad_db_spin.setValue(float(self._prefs.get("vad_min_db", -42.0)))
+        self.vad_db_spin.setSuffix(" dBFS")
+        self.vad_db_spin.setToolTip("Lower values hear quieter speech; noise floor adapts automatically above this floor.")
+
+        self.silence_spin = QDoubleSpinBox()
+        self.silence_spin.setRange(1.0, 4.5)
+        self.silence_spin.setSingleStep(0.2)
+        self.silence_spin.setDecimals(1)
+        self.silence_spin.setValue(float(self._prefs.get("silence_endpoint_s", 2.0)))
+        self.silence_spin.setSuffix(" s (+1.2s mid-clause)")
+        self.silence_spin.setToolTip("How long Rivo waits in silence before finishing your command (auto-extends +1.2s if you pause mid-clause).")
+
+        self.max_cmd_spin = QSpinBox()
+        self.max_cmd_spin.setRange(30, 300)
+        self.max_cmd_spin.setSingleStep(15)
+        self.max_cmd_spin.setValue(int(self._prefs.get("max_command_seconds", 180)))
+        self.max_cmd_spin.setSuffix(" s")
+
+        self.chunk_spin = QSpinBox()
+        self.chunk_spin.setRange(15, 35)
+        self.chunk_spin.setSingleStep(5)
+        self.chunk_spin.setValue(int(self._prefs.get("chunk_seconds", 25)))
+        self.chunk_spin.setSuffix(" s (3s overlap)")
+
+        self.session_ttl_spin = QSpinBox()
+        self.session_ttl_spin.setRange(5, 90)
+        self.session_ttl_spin.setSingleStep(5)
+        self.session_ttl_spin.setValue(int(self._prefs.get("session_ttl_s", 20)))
+        self.session_ttl_spin.setSuffix(" s")
+        self.session_ttl_spin.setToolTip("After Rivo replies, follow-up commands work without repeating 'Rivo' during this window.")
+
+        # Legacy-compatible checkboxes mapped cleanly
+        self.always_on_cb = QCheckBox("Keep continuous listener active (required for Wake + Follow-Up or Always-On)")
+        self.always_on_cb.setChecked(bool(self._prefs.get("always_on_voice", False)))
+
+        self.bg_wake_only_cb = QCheckBox('Switch to wake-only when hidden in menu bar')
         self.bg_wake_only_cb.setChecked(bool(self._prefs.get("background_wake_only", True)))
 
-        self.wake_cb = QCheckBox('Enable background voice wake ("Hey Rivo" / "Rivo" / "يا ريفو")')
+        self.wake_cb = QCheckBox('Enable background voice wake ("Rivo" / "Hey Rivo" / "يا ريفو")')
         self.wake_cb.setChecked(bool(self._prefs.get("wake_word_enabled", True)))
 
-        self.wake_prefix_cb = QCheckBox('Require explicit prefix ("Hey Rivo" / "OK Rivo") in wake-only mode')
+        self.wake_prefix_cb = QCheckBox('Require explicit prefix ("Hey Rivo" / "OK Rivo")')
         self.wake_prefix_cb.setChecked(bool(self._prefs.get("require_wake_prefix", False)))
+
+        self.barge_in_cb = QCheckBox('Allow spoken barge-in during replies ("Stop", "Wait", "استنى", "Stop, change the plan")')
+        self.barge_in_cb.setChecked(bool(self._prefs.get("barge_in_enabled", True)))
 
         self.hands_free_cb = QCheckBox("Hands-free auto-send after pause")
         self.hands_free_cb.setChecked(bool(self._prefs.get("hands_free", True)))
 
-        self.tts_cb = QCheckBox("Speak Rivo responses aloud (macOS on-device voice)")
+        self.tts_cb = QCheckBox("Speak Rivo responses aloud (auto-selects English or Arabic voice)")
         self.tts_cb.setChecked(bool(self._prefs.get("tts_enabled", True)))
 
         self.locale_combo = QComboBox()
@@ -310,23 +399,76 @@ class SettingsView(QWidget):
         self.rate_spin.setValue(int(self._prefs.get("rate_wpm", 195)))
         self.rate_spin.setSuffix(" wpm")
 
-        form.addRow("Listening Mode:", self.always_on_cb)
+        form.addRow("Microphone:", mic_row)
+        form.addRow("Interaction Mode:", self.interaction_mode_combo)
+        form.addRow("Language Profile:", self.language_mode_combo)
+        form.addRow("Wake Word:", self.wake_word_input)
+        form.addRow("Wake Sensitivity:", self.wake_sens_combo)
+        form.addRow("VAD Floor Threshold:", self.vad_db_spin)
+        form.addRow("Silence Endpoint:", self.silence_spin)
+        form.addRow("Max Command Duration:", self.max_cmd_spin)
+        form.addRow("Long-Form Chunk Size:", self.chunk_spin)
+        form.addRow("Follow-Up Window:", self.session_ttl_spin)
+        form.addRow("Voice Barge-In:", self.barge_in_cb)
+        form.addRow("Background Wake:", self.wake_cb)
         form.addRow("Hidden Wake Guard:", self.bg_wake_only_cb)
-        form.addRow("Wake Word:", self.wake_cb)
-        form.addRow("Wake Strictness:", self.wake_prefix_cb)
         form.addRow("Auto-Send:", self.hands_free_cb)
         form.addRow("Text-to-Speech:", self.tts_cb)
-        form.addRow("Speech Language:", self.locale_combo)
+        form.addRow("Streaming Locale:", self.locale_combo)
         form.addRow("TTS Voice:", self.voice_combo)
         form.addRow("Speaking Speed:", self.rate_spin)
         cl.addLayout(form)
+        lay.addWidget(card)
 
-        test_btn = QPushButton("Check Live Microphone & Speech Readiness")
+        # Card 2: Optional Opt-In Speaker Verification & Local ASR Status
+        sp_card, sp_lay = self._section_card(
+            "Optional Speaker Verification && Local ASR Engine",
+            "Speaker verification is strictly optional and disabled by default. Only compact numeric embeddings are stored (~/.rivo-private/voiceprints.json) — raw audio recordings are never kept.",
+        )
+        sp_form = QFormLayout()
+        sp_form.setSpacing(9)
+
+        self.speaker_verify_cb = QCheckBox("Verify my enrolled voice before executing commands (optional)")
+        self.speaker_verify_cb.setChecked(bool(self._prefs.get("speaker_verification_enabled", False)))
+
+        self.speaker_thresh_spin = QDoubleSpinBox()
+        self.speaker_thresh_spin.setRange(0.50, 0.92)
+        self.speaker_thresh_spin.setSingleStep(0.02)
+        self.speaker_thresh_spin.setDecimals(2)
+        self.speaker_thresh_spin.setValue(float(self._prefs.get("speaker_verification_threshold", 0.72)))
+
+        self.speaker_status_lbl = QLabel("Voiceprint: Not enrolled · Disabled")
+        self.speaker_status_lbl.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
+
+        self.asr_status_lbl = QLabel("Checking local ASR engines…")
+        self.asr_status_lbl.setStyleSheet(f"font-size: 12px; color: {RivoTokens.TEXT_SECONDARY}; font-family: {RivoTokens.FONT_MONO};")
+
+        sp_form.addRow("Speaker Verification:", self.speaker_verify_cb)
+        sp_form.addRow("Match Threshold:", self.speaker_thresh_spin)
+        sp_form.addRow("Voiceprint Status:", self.speaker_status_lbl)
+        sp_form.addRow("Local ASR Engine:", self.asr_status_lbl)
+        sp_lay.addLayout(sp_form)
+
+        sp_btns = QHBoxLayout()
+        self.enroll_voice_btn = QPushButton("Enroll My Voice (3 Samples)")
+        self.enroll_voice_btn.setObjectName("secondaryBtn")
+        self.enroll_voice_btn.clicked.connect(self._on_enroll_speaker_voice)
+
+        self.delete_voice_btn = QPushButton("Delete Voiceprint")
+        self.delete_voice_btn.setObjectName("dangerBtn")
+        self.delete_voice_btn.clicked.connect(self._on_delete_speaker_voice)
+
+        test_btn = QPushButton("Check Mic && Speech Readiness")
         test_btn.setObjectName("secondaryBtn")
         test_btn.clicked.connect(self._on_check_voice_readiness)
-        cl.addWidget(test_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        lay.addWidget(card)
+        sp_btns.addWidget(self.enroll_voice_btn)
+        sp_btns.addWidget(self.delete_voice_btn)
+        sp_btns.addWidget(test_btn)
+        sp_btns.addStretch()
+        sp_lay.addLayout(sp_btns)
+
+        lay.addWidget(sp_card)
         lay.addStretch()
         return page
 
@@ -511,6 +653,10 @@ class SettingsView(QWidget):
     # --- Real Backend Actions ---
 
     def _emit_apply(self) -> None:
+        imode = str(self.interaction_mode_combo.currentData() or "wake_session")
+        lmode = str(self.language_mode_combo.currentData() or "bilingual")
+        wsens = str(self.wake_sens_combo.currentData() or "balanced")
+        mic_uid = str(self.mic_combo.currentData() or "")
         self.settings_applied.emit(
             {
                 "appearance": "light" if self.appearance_combo.currentIndex() == 1 else "dark",
@@ -523,10 +669,23 @@ class SettingsView(QWidget):
                 "model_routing": "auto" if self.routing_combo.currentIndex() == 1 else "pinned",
                 "base_url": self.url_input.text().strip() or "http://localhost:11434",
                 "max_steps": self.max_steps_spin.value(),
-                "always_on_voice": self.always_on_cb.isChecked(),
+                "voice_interaction_mode": imode,
+                "language_mode": lmode,
+                "wake_word": self.wake_word_input.text().strip() or "Rivo",
+                "wake_sensitivity": wsens,
+                "mic_uid": mic_uid,
+                "vad_min_db": round(self.vad_db_spin.value(), 1),
+                "silence_endpoint_s": round(self.silence_spin.value(), 1),
+                "max_command_seconds": self.max_cmd_spin.value(),
+                "chunk_seconds": self.chunk_spin.value(),
+                "session_ttl_s": self.session_ttl_spin.value(),
+                "barge_in_enabled": self.barge_in_cb.isChecked(),
+                "speaker_verification_enabled": self.speaker_verify_cb.isChecked(),
+                "speaker_verification_threshold": round(self.speaker_thresh_spin.value(), 2),
+                "always_on_voice": imode == "always_on_addressed",
                 "background_wake_only": self.bg_wake_only_cb.isChecked(),
-                "wake_word_enabled": self.wake_cb.isChecked() or self.always_on_cb.isChecked(),
-                "require_wake_prefix": self.wake_prefix_cb.isChecked(),
+                "wake_word_enabled": self.wake_cb.isChecked() and imode != "push_to_talk",
+                "require_wake_prefix": (wsens == "strict") or self.wake_prefix_cb.isChecked(),
                 "hands_free": self.hands_free_cb.isChecked(),
                 "tts_enabled": self.tts_cb.isChecked(),
                 "locale": self.locale_combo.currentText().strip() or "en-US",
@@ -535,6 +694,97 @@ class SettingsView(QWidget):
                 "autonomy_mode": self.autonomy_combo.currentText().lower(),
             }
         )
+
+    def refresh_voice_hardware(self) -> None:
+        """Populate real CoreAudio microphones, local ASR availability, and voiceprint status."""
+        win = self.window()
+        rec = getattr(win, "recognizer", None)
+        cur_uid = str(self._prefs.get("mic_uid", ""))
+        if rec is not None:
+            devs = rec.list_input_devices()
+            self.mic_combo.blockSignals(True)
+            self.mic_combo.clear()
+            self.mic_combo.addItem("System Default Microphone", "")
+            for d in devs:
+                label = str(d.get("name", "Microphone"))
+                if d.get("is_default"):
+                    label += " (Default)"
+                self.mic_combo.addItem(label, str(d.get("uid", "")))
+            idx = self.mic_combo.findData(cur_uid)
+            if idx >= 0:
+                self.mic_combo.setCurrentIndex(idx)
+            self.mic_combo.blockSignals(False)
+
+        daemon = getattr(win, "wake_daemon", None)
+        if daemon is not None and hasattr(daemon, "asr_engine"):
+            st = daemon.asr_engine.status()
+            if st.get("whisper_available"):
+                model_name = Path(str(st.get("whisper_model") or "")).name
+                self.asr_status_lbl.setText(f"whisper.cpp Metal ({model_name}) + Apple Speech on-device")
+            else:
+                self.asr_status_lbl.setText("Apple Speech on-device (install whisper-cpp for offline EN+ar-EG)")
+
+        verifier = getattr(win, "speaker_verifier", None)
+        if verifier is not None:
+            vs = verifier.status_summary()
+            enr = f"Enrolled ({vs['sample_count']} samples)" if vs["enrolled"] else "Not enrolled"
+            state_str = "Enabled" if vs["enabled"] else "Disabled"
+            self.speaker_status_lbl.setText(f"{enr} · {state_str} · Threshold {vs['threshold']:.2f} · Raw audio never stored")
+
+    def _on_enroll_speaker_voice(self) -> None:
+        win = self.window()
+        rec = getattr(win, "recognizer", None)
+        verifier = getattr(win, "speaker_verifier", None)
+        daemon = getattr(win, "wake_daemon", None)
+        if rec is None or verifier is None:
+            return
+        from app.voice.speaker import ENROLLMENT_PROMPTS
+
+        reply = QMessageBox.question(
+            self,
+            "Enroll Authorized Voiceprint",
+            "Rivo will capture 3 short spoken samples (~4 seconds each) to create a local numeric voiceprint.\n\n"
+            "• Raw audio is discarded immediately after enrollment.\n"
+            "• Only the numeric embedding is saved privately on your Mac.\n\n"
+            "Proceed?",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        if daemon is not None:
+            daemon.pause()
+        clips: list[bytes] = []
+        try:
+            for idx, prompt in enumerate(ENROLLMENT_PROMPTS, start=1):
+                QMessageBox.information(
+                    self,
+                    f"Voice Sample {idx} of {len(ENROLLMENT_PROMPTS)}",
+                    f"Click OK, then read aloud naturally:\n\n\"{prompt}\"",
+                )
+                clips.append(rec.record_clip_pcm(seconds=4.5))
+            verifier.enroll_from_pcm_clips(clips)
+            self.refresh_voice_hardware()
+            QMessageBox.information(
+                self,
+                "Voiceprint Enrolled",
+                "Your local numeric voiceprint has been saved (raw audio discarded). "
+                "Toggle 'Verify my enrolled voice' ON and click Save && Apply Settings to activate.",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Enrollment Failed", str(exc))
+        finally:
+            if daemon is not None:
+                daemon.resume()
+
+    def _on_delete_speaker_voice(self) -> None:
+        win = self.window()
+        verifier = getattr(win, "speaker_verifier", None)
+        if verifier is None:
+            return
+        verifier.delete_enrollment()
+        self.speaker_verify_cb.setChecked(False)
+        self.refresh_voice_hardware()
+        QMessageBox.information(self, "Voiceprint Deleted", "Stored voiceprint deleted. Speaker verification disabled.")
 
     def refresh_model_status(self) -> None:
         rt = self._get_runtime()
