@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from app.computer.handoff import HandoffController, HandoffState
 from app.computer.navigation_mode import NavigationMode
-from app.main import build_runtime
+from app.runtime import build_runtime, close_runtime
 from app.security.permissions import ApprovalMode, PermissionChecker
 from app.ui.activity_panel import ActivityPanel
 from app.ui.components import (
@@ -43,13 +43,8 @@ from app.ui.components import (
     InlineApprovalBanner,
     VoiceActivityBar,
 )
-from app.ui.computer_view import ComputerActivityView
-from app.ui.files_view import FilesWorkspaceView
-from app.ui.integrations_view import IntegrationsView
 from app.ui.screen_overlay import ScreenOverlayHUD
-from app.ui.settings_view import SettingsView
 from app.ui.sidebar import CollapsibleSidebar
-from app.ui.tasks_view import TasksView
 from app.ui.theme import (
     RIVO_STYLESHEET,
     RivoTokens,
@@ -60,7 +55,23 @@ from app.ui.theme import (
     make_glyph_icon,
     render_brand_mark,
 )
+from app.ui.views import (
+    ComputerActivityView,
+    FilesWorkspaceView,
+    IntegrationsView,
+    SettingsView,
+    TasksView,
+)
 from app.ui.voice_hud import FloatingVoiceHUD
+from app.ui.workers import (
+    AgentWorker,
+    AppQuitFilter,
+    ApprovalBridge,
+    HandoffSignalBridge,
+    SpeakerSignalBridge,
+    VoiceListenerWorker,
+    WakeSignalBridge,
+)
 from app.voice.addressing import (
     VoiceConversationSession,
     VoiceInteractionMode,
@@ -81,157 +92,12 @@ from app.voice.commands import (
 from app.voice.fast_path import normalize_voice_transcript, try_instant_command
 from app.voice.speaker import SpeakerVerifier
 from app.voice.state_machine import VoiceStateMachine, VoiceStateTransition
-from app.voice.stt import MacOSSpeechRecognizer, VoiceEvent
+from app.voice.stt import MacOSSpeechRecognizer
 from app.voice.tts import VoiceSpeaker
 from app.voice.wake import ProcessedVoiceTurn, WakeWordDaemon
 
 DARK_STYLESHEET = RIVO_STYLESHEET
 _build_tray_icon = build_tray_status_icon
-
-
-class ApprovalBridge(QObject):
-    """Thread-safe bridge from worker thread PermissionChecker to Qt main thread."""
-
-    approval_requested = Signal(str, str)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._event = threading.Event()
-        self._decision = False
-        self.permissions: PermissionChecker | None = None
-        self.last_request: dict[str, Any] = {}
-
-    def request_from_worker(self, tool_name: str, arguments: dict[str, Any]) -> bool:
-        self._event.clear()
-        self._decision = False
-        req: dict[str, Any] = {}
-        if self.permissions is not None:
-            try:
-                req = self.permissions.active_approval_request()
-            except Exception:
-                req = {}
-        self.last_request = req
-        args_json = json.dumps(arguments, indent=2, ensure_ascii=False)
-        self.approval_requested.emit(tool_name, args_json)
-        self._event.wait()
-        return self._decision
-
-    def resolve(self, approved: bool) -> None:
-        self._decision = approved
-        self._event.set()
-
-
-class AgentWorker(QThread):
-    """Runs Orchestrator.run(goal) off the UI thread and streams structured events."""
-
-    event_emitted = Signal(dict)
-    finished_answer = Signal(str)
-    failed = Signal(str)
-
-    def __init__(self, agent: Any, goal: str) -> None:
-        super().__init__()
-        self.agent = agent
-        self.goal = goal
-
-    def run(self) -> None:
-        try:
-            answer = self.agent.run(self.goal)
-            self.finished_answer.emit(answer)
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
-class VoiceListenerWorker(QThread):
-    """Streams live RMS audio levels, partial transcripts, and ephemeral WAV capture off the UI thread."""
-
-    ready = Signal(str, bool)
-    level_updated = Signal(float)
-    partial_transcript = Signal(str)
-    final_transcript = Signal(str)
-    voice_error = Signal(str)
-
-    def __init__(
-        self,
-        recognizer: MacOSSpeechRecognizer,
-        *,
-        hands_free: bool = True,
-        wake_daemon: WakeWordDaemon | None = None,
-    ) -> None:
-        super().__init__()
-        self.recognizer = recognizer
-        self.hands_free = hands_free
-        self._wake_daemon = wake_daemon
-
-    def run(self) -> None:
-        import tempfile
-
-        error_seen = False
-        captured_audio_path = ""
-
-        def _on_event(ev: VoiceEvent) -> None:
-            nonlocal error_seen, captured_audio_path
-            if ev.type == "ready":
-                on_device = bool((ev.raw or {}).get("on_device", False))
-                locale = str((ev.raw or {}).get("locale", self.recognizer.locale))
-                self.ready.emit(locale, on_device)
-            elif ev.type == "level":
-                self.level_updated.emit(ev.rms)
-            elif ev.type == "partial":
-                self.partial_transcript.emit(ev.text)
-            elif ev.type == "final" and ev.audio_path:
-                captured_audio_path = ev.audio_path
-            elif ev.type == "error":
-                error_seen = True
-                self.voice_error.emit(ev.message or "Speech recognition error.")
-
-        try:
-            with tempfile.TemporaryDirectory(prefix="rivo_ptt_") as td:
-                raw_text = self.recognizer.listen(
-                    on_event=_on_event,
-                    hands_free=self.hands_free,
-                    save_utterance_dir=Path(td),
-                )
-                text = raw_text if isinstance(raw_text, str) else raw_text[0]
-                if not error_seen and self._wake_daemon is not None and captured_audio_path:
-                    turn = self._wake_daemon.process_captured_utterance(
-                        text,
-                        audio_path=captured_audio_path,
-                        push_to_talk=True,
-                    )
-                    if not turn.decision.addressed:
-                        self.voice_error.emit(f"Voice rejected: {turn.decision.reason}")
-                        return
-                    text = turn.command or turn.transcript
-            if not error_seen:
-                self.final_transcript.emit(text)
-        except Exception as exc:
-            self.voice_error.emit(str(exc))
-
-    def stop_gracefully(self) -> None:
-        self.recognizer.stop()
-
-    def cancel_immediately(self) -> None:
-        self.recognizer.cancel()
-
-
-class SpeakerSignalBridge(QObject):
-    speaking_changed = Signal(bool)
-
-
-class HandoffSignalBridge(QObject):
-    state_changed = Signal(str, str)
-
-
-class WakeSignalBridge(QObject):
-    wake_detected = Signal(str, str, str)
-    utterance_detected = Signal(str)
-    barge_in_received = Signal(str)
-    partial_received = Signal(str)
-    level_received = Signal(float)
-    state_changed = Signal(str)
-    fsm_state_changed = Signal(str, str)
-    speaker_badge_changed = Signal(str, str)
-    wake_error = Signal(str)
 
 
 class RivoMainWindow(QMainWindow):
@@ -448,13 +314,7 @@ class RivoMainWindow(QMainWindow):
             handoff.set_state_callback(self.handoff_bridge.state_changed.emit)
 
     def _close_runtime(self) -> None:
-        for key in ("browser", "fs_index", "personal_voice", "store", "memory", "kb"):
-            obj = self._rt.get(key)
-            if obj is not None:
-                try:
-                    obj.close()
-                except Exception:
-                    pass
+        close_runtime(self._rt)
 
     def _handle_agent_event_from_worker(self, event: dict[str, Any]) -> None:
         if self._worker is not None:
@@ -2123,26 +1983,13 @@ class RivoMainWindow(QMainWindow):
 OperatorMainWindow = RivoMainWindow
 
 
-class _AppQuitFilter(QObject):
-    """Distinguish macOS Cmd+Q / AppleEvent Quit from clicking the window red X button."""
-
-    def __init__(self, window: RivoMainWindow) -> None:
-        super().__init__(window)
-        self._window = window
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.Quit:
-            self._window._force_quit = True
-        return False
-
-
 def launch_desktop_ui(*, hud_only: bool = False, background: bool = False) -> None:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(load_app_icon())
     app.setStyleSheet(RIVO_STYLESHEET)
     window = RivoMainWindow(show_hud=(not background), start_in_background=background)
-    quit_filter = _AppQuitFilter(window)
+    quit_filter = AppQuitFilter(window)
     app.installEventFilter(quit_filter)
     if not hud_only and not background:
         window.show()

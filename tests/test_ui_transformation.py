@@ -23,8 +23,8 @@ from app.integrations.http import HttpResult, HttpTransport
 from app.storage.database import TaskStore
 from app.ui.activity_panel import ActivityPanel
 from app.ui.components import InlineApprovalBanner
-from app.ui.integrations_view import IntegrationsView
-from app.ui.tasks_view import TasksView
+from app.ui.views.integrations_view import IntegrationsView
+from app.ui.views.tasks_view import TasksView
 from app.ui.window import RivoMainWindow
 
 
