@@ -301,6 +301,7 @@ class RivoMainWindow(QMainWindow):
         self._wake_word: str = str(prefs.get("wake_word", "Rivo"))
         self._barge_in_enabled: bool = bool(prefs.get("barge_in_enabled", True))
         self._always_on_voice: bool = self._voice_interaction_mode == "always_on_addressed"
+        self._speak_replies: bool = bool(prefs.get("speak_replies", False))
         self._background_wake_only: bool = bool(prefs.get("background_wake_only", True))
         self._wake_enabled: bool = (
             bool(prefs.get("wake_word_enabled", True))
@@ -505,12 +506,19 @@ class RivoMainWindow(QMainWindow):
         self.hud_btn.setObjectName("ghostBtn")
         self.hud_btn.clicked.connect(self._toggle_hud)
 
+        self.mode_btn = QPushButton("Mode: Background")
+        self.mode_btn.setObjectName("secondaryBtn")
+        self.mode_btn.setToolTip("Cycle navigation mode: Dry-run / Background / Drive / Guide")
+        self.mode_btn.clicked.connect(self._cycle_navigation_mode)
+        self._mode_order = ("background", "drive", "guide", "dry-run")
+
         top_row.addLayout(t_col)
         top_row.addStretch()
         top_row.addWidget(self.quick_model_combo)
         top_row.addWidget(self.perms_btn)
         top_row.addWidget(self.activity_toggle_btn)
         top_row.addWidget(self.hud_btn)
+        top_row.addWidget(self.mode_btn)
         main_lay.addWidget(top_bar)
 
         # Stacked Pages: 0=Workspace, 1=Tasks, 2=Computer Activity, 3=Files, 4=Settings (also Memory via sub-section 4)
@@ -1051,6 +1059,9 @@ class RivoMainWindow(QMainWindow):
                 color=str(event.get("color", "#38bdf8")),
                 duration_ms=int(event.get("duration_ms", 3200)),
             )
+        elif etype == "navigation_mode_changed":
+            self.overlay.set_navigation_mode(str(event.get("new_mode", "background")))
+            self.status_label.setText(f"Mode: {event.get('new_mode', 'background')} · {self._rt['model']}")
 
     def _on_agent_finished(self, answer: str) -> None:
         if self._active_assistant_msg is None:
@@ -1078,7 +1089,7 @@ class RivoMainWindow(QMainWindow):
         self.tasks_view.refresh()
 
         self.voice_session.record_assistant_reply(answer)
-        if self.speaker.enabled:
+        if self._speak_replies and self.speaker.enabled:
             self.speaker.speak(answer)
         else:
             self.voice_fsm.transition("listening" if self.voice_session.is_active() else "idle", "Ready for follow-up")
@@ -1637,6 +1648,24 @@ class RivoMainWindow(QMainWindow):
         elif state in {"idle", "cancelled"}:
             self._mouse_takeover_timer.stop()
             self.overlay.set_handoff_state("idle", "")
+
+    def _cycle_navigation_mode(self) -> None:
+        """Cycle the Freefall navigation mode (Dry-run / Background / Drive / Guide)."""
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is None:
+            return
+        current = handoff.navigation_mode or "background"
+        try:
+            nxt = self._mode_order[(self._mode_order.index(current) + 1) % len(self._mode_order)]
+        except ValueError:
+            nxt = "background"
+        change = handoff.set_navigation_mode(nxt, reason="switched from the menu bar")
+        label = {"dry-run": "Dry-run", "background": "Background", "drive": "Drive", "guide": "Guide"}[nxt]
+        self.mode_btn.setText(f"Mode: {label}")
+        self.status_label.setText(f"Mode: {label} · {self._rt['model']}")
+        if change is not None:
+            self.overlay.set_navigation_mode(nxt)
+            play_sound_cue("click")
 
     def _poll_human_mouse_takeover(self) -> None:
         handoff: HandoffController | None = self._rt.get("handoff")

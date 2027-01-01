@@ -14,6 +14,7 @@ from app.agent.planner import Planner
 from app.computer.controllers import BrowserController, DesktopController
 from app.computer.fs_index import FilesystemIndex
 from app.computer.handoff import HandoffController
+from app.computer.navigation_mode import NavigationController
 from app.computer.native import NativeBridge
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
@@ -107,6 +108,22 @@ def build_runtime(
     fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=file_scope.roots)
     session_state = ComputerSessionState()
     handoff = HandoffController()
+    navigation = NavigationController(initial_mode="background")
+    handoff.set_navigation_controller(navigation)
+
+    def _forward_navigation(change: Any) -> None:
+        if on_event is not None:
+            on_event(
+                {
+                    "type": "navigation_mode_changed",
+                    "prev_mode": change.prev_mode,
+                    "new_mode": change.new_mode,
+                    "reason": change.reason,
+                    "generation": change.generation,
+                }
+            )
+
+    navigation.subscribe(_forward_navigation)
 
     def _forward_overlay(ev: dict[str, Any]) -> None:
         if on_event is not None:
@@ -206,6 +223,7 @@ def build_runtime(
         "fs_index": fs_index,
         "session_state": session_state,
         "handoff": handoff,
+        "navigation": navigation,
         "tool_router": tool_router,
         "conversation": conversation,
         "registry": registry,

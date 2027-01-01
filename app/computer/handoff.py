@@ -5,6 +5,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, Literal
 
+from app.computer.navigation_mode import NavigationController, NavigationMode
+
 HandoffState = Literal[
     "idle",
     "agent_acting",
@@ -46,6 +48,10 @@ class HandoffController:
         self._mouse_takeover_px = mouse_takeover_px
         self._agent_move_grace_s = agent_move_grace_s
 
+        # Navigation mode (Freefall: Dry-run / Background / Drive / Guide). Gates
+        # whether mutating computer-use actions may run, post, or move the cursor.
+        self._navigation: NavigationController | None = None
+
         # Cursor tracking: armed ONLY after Rivo actually executes a screen/cursor action
         self._screen_control_active: bool = False
         self._cursor_armed: bool = False
@@ -67,6 +73,67 @@ class HandoffController:
     def screen_control_active(self) -> bool:
         with self._lock:
             return self._screen_control_active
+
+    @property
+    def navigation_mode(self) -> NavigationMode | None:
+        with self._lock:
+            return self._navigation.mode if self._navigation is not None else None
+
+    @property
+    def navigation_generation(self) -> int:
+        with self._lock:
+            return self._navigation.generation if self._navigation is not None else 0
+
+    def set_navigation_controller(self, navigation: NavigationController) -> None:
+        with self._lock:
+            self._navigation = navigation
+
+    def set_navigation_mode(
+        self,
+        new_mode: NavigationMode,
+        reason: str = "",
+        *,
+        expected_generation: int | None = None,
+    ) -> Any:
+        """Switch the active navigation mode (Dry-run / Background / Drive / Guide)."""
+        with self._lock:
+            if self._navigation is None:
+                return None
+            cb = self._on_state_change
+        return self._navigation.set_mode(new_mode, reason, expected_generation=expected_generation)
+
+    def navigation_change(self) -> Any:
+        """Return the active NavigationController, or None if not attached."""
+        with self._lock:
+            return self._navigation
+
+    def acting_allowed(self) -> tuple[bool, str]:
+        """(allowed, reason) whether a mutating computer-use action may run now.
+
+        Combines the handoff state (must be agent_acting) with the navigation
+        mode (Guide refuses all acting; Dry-run plans but posts nothing)."""
+        with self._lock:
+            if self._state != "agent_acting":
+                return False, "Agent is not currently in control of the screen."
+            if self._navigation is not None:
+                allowed, mode_reason = self._navigation.acting_allowed()
+                if not allowed:
+                    return False, mode_reason
+        return True, ""
+
+    def may_move_cursor(self) -> bool:
+        with self._lock:
+            if self._navigation is not None:
+                return self._navigation.may_move_cursor()
+            return False
+
+    def is_guide(self) -> bool:
+        with self._lock:
+            return self._navigation is not None and self._navigation.is_guide()
+
+    def is_dry_run(self) -> bool:
+        with self._lock:
+            return self._navigation is not None and self._navigation.is_dry_run()
 
     def is_acting(self) -> bool:
         with self._lock:
