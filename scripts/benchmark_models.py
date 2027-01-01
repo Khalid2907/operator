@@ -22,9 +22,9 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.llm.ollama_client import OllamaClient  # noqa: E402
-from app.llm.prompts import PLANNER_SYSTEM_PROMPT  # noqa: E402
-from app.llm.schemas import PlannerDraft  # noqa: E402
+from app.llm.ollama_client import OllamaClient
+from app.llm.prompts import PLANNER_SYSTEM_PROMPT
+from app.llm.schemas import PlannerDraft
 
 SAMPLE_TOOLS: list[dict[str, Any]] = [
     {
@@ -180,7 +180,7 @@ def bench_model(model: str, base_url: str = "http://localhost:11434") -> dict[st
         )
         cleaned = ans.replace("```python", "").replace("```", "").strip()
         ns: dict[str, Any] = {}
-        exec(cleaned, {}, ns)
+        exec(cleaned, {}, ns)  # noqa: S102 - isolated benchmark verification of generated function
         fn_code = ns.get("dedupe_preserve")
         ok = callable(fn_code) and fn_code([3, 1, 2, 1, 3, 4]) == [3, 1, 2, 4]
         m = client.last_metrics

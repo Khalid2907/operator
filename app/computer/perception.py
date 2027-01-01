@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -220,7 +220,7 @@ class PerceptionEngine:
             "saved_path": str(target.relative_to(self.workspace_root)),
             "absolute_path": str(target),
             "mode": mode,
-            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "captured_at": datetime.now(UTC).isoformat(),
             "size_bytes": target.stat().st_size,
             "sha256": compute_file_sha256(target),
             **dims,
@@ -518,7 +518,7 @@ class PerceptionEngine:
     ) -> dict[str, Any]:
         """Build a structured perception snapshot (active app, windows, optional AX/screenshot/OCR)."""
         snapshot: dict[str, Any] = {
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": datetime.now(UTC).isoformat(),
         }
         try:
             snapshot["frontmost"] = self.get_active_window()

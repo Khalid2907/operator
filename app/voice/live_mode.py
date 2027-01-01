@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.computer.handoff import HandoffController
-from app.voice.commands import classify_interruption, detect_handoff_command
+from app.voice.commands import classify_interruption
 
 LiveState = Literal["inactive", "listening", "acting", "paused", "stopped"]
 
@@ -154,7 +154,7 @@ class LiveVoiceSession:
                     def _run() -> None:
                         try:
                             goal_cb(instruction)
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             pass
 
                     threading.Thread(target=_run, daemon=True).start()
@@ -168,7 +168,7 @@ class LiveVoiceSession:
                     def _run() -> None:
                         try:
                             goal_cb(text)
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             pass
 
                     threading.Thread(target=_run, daemon=True).start()

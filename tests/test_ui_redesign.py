@@ -12,7 +12,11 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from app.storage.database import TaskStore
-from app.ui.markdown_render import extract_code_blocks, highlight_code_html, markdown_to_html
+from app.ui.markdown_render import (
+    extract_code_blocks,
+    highlight_code_html,
+    markdown_to_html,
+)
 from app.ui.window import RivoMainWindow
 from tests.fixtures.fs_fixture import build_fixture
 

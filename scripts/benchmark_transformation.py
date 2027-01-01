@@ -12,41 +12,40 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
-import os
-from pathlib import Path
 import platform
 import resource
 import statistics
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.agent.memory import MemoryManager  # noqa: E402
-from app.agent.task_runtime import TaskGraph, TaskStepNode  # noqa: E402
-from app.agent.trace import TraceRecorder  # noqa: E402
-from app.computer.engine import ComputerUseEngine, EngineConfig  # noqa: E402
-from app.computer.handoff import HandoffController  # noqa: E402
-from app.computer.navigation_mode import NavigationController  # noqa: E402
-from app.integrations import (  # noqa: E402
+from app.agent.memory import MemoryManager
+from app.agent.task_runtime import TaskGraph, TaskStepNode
+from app.agent.trace import TraceRecorder
+from app.computer.engine import ComputerUseEngine, EngineConfig
+from app.computer.handoff import HandoffController
+from app.computer.navigation_mode import NavigationController
+from app.integrations import (
     GMAIL_SCOPES,
     GmailService,
     GoogleOAuthClient,
     GoogleOAuthConfig,
     IntegrationCredentialStore,
 )
-from app.integrations.http import HttpTransport  # noqa: E402
-from app.main import build_runtime  # noqa: E402
-from app.memory.models import MemoryRecord  # noqa: E402
-from app.security.permissions import PermissionChecker  # noqa: E402
-from app.storage.database import TaskStore  # noqa: E402
-from app.voice.coordinator import VoiceSessionCoordinator  # noqa: E402
-from tests.test_integrations import FakeGoogleServer  # noqa: E402
+from app.integrations.http import HttpTransport
+from app.main import build_runtime
+from app.memory.models import MemoryRecord
+from app.security.permissions import PermissionChecker
+from app.storage.database import TaskStore
+from app.voice.coordinator import VoiceSessionCoordinator
+from tests.test_integrations import FakeGoogleServer
 
 
 def _rss_mb() -> float:
@@ -156,7 +155,7 @@ def bench_task_runtime_and_sqlite(tmp_dir: Path) -> dict[str, Any]:
 
 def bench_memory_retrieval(tmp_dir: Path) -> dict[str, Any]:
     mem = MemoryManager(db_path=tmp_dir / "mem_bench.db", memory_dir=tmp_dir / "pm")
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     for i in range(40):
         mem.personal.upsert(
             MemoryRecord(
@@ -309,7 +308,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="rivo_bench_") as td:
         tmp_dir = Path(td)
         results: dict[str, Any] = {
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "timestamp_utc": datetime.now(UTC).isoformat(),
             "host": {
                 "platform": platform.platform(),
                 "machine": platform.machine(),

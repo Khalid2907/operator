@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +137,7 @@ class PersonalVoiceEngine:
 
         feats = extract_style_features(clean_u)
         ctx = classify_context(clean_u)
-        session_id = f"{conv_id}_{datetime.now(timezone.utc).strftime('%Y%m%d')}"
+        session_id = f"{conv_id}_{datetime.now(UTC).strftime('%Y%m%d')}"
         return self.store.add_interaction(
             conv_id=session_id,
             title=f"Rivo Live ({ctx})",

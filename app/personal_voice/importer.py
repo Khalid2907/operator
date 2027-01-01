@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +11,10 @@ from app.personal_voice.store import PersonalVoiceStore
 def _ts_to_iso(ts: Any) -> str:
     try:
         if ts is not None:
-            return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
+            return datetime.fromtimestamp(float(ts), tz=UTC).isoformat()
     except (ValueError, TypeError, OSError):
         pass
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _extract_message_text(msg: dict[str, Any]) -> str:

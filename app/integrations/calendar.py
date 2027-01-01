@@ -8,8 +8,8 @@ verified by re-fetching the created event by ID.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import re
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -38,7 +38,7 @@ def _validate_iso_datetime(value: str, *, field_name: str) -> str:
             f"Invalid ISO-8601 datetime for '{field_name}': {raw!r}.",
         ) from exc
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc).isoformat()
+        return parsed.replace(tzinfo=UTC).isoformat()
     return parsed.isoformat()
 
 
@@ -182,7 +182,7 @@ class CalendarService:
         params["timeMin"] = (
             _validate_iso_datetime(time_min, field_name="time_min")
             if time_min.strip()
-            else datetime.now(timezone.utc).isoformat()
+            else datetime.now(UTC).isoformat()
         )
         if time_max.strip():
             params["timeMax"] = _validate_iso_datetime(time_max, field_name="time_max")

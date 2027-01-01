@@ -23,7 +23,6 @@ from app.computer.controllers import (
 )
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
-from app.computer.session_state import ComputerSessionState
 from app.fs.organizer import DirectoryOrganizer
 from app.fs.scope import FileScope, ScopeError
 from app.fs.transactions import TransactionStore
@@ -396,7 +395,7 @@ def test_parallel_safe_batch_and_router_no_notes_app_collision(tmp_path: Path) -
         pass
 
     for extra in ("focus_window", "click_on_screen", "capture_screen", "discover_tools"):
-        reg.register(ToolSpec(name=extra, description=extra, args_model=_Empty, handler=lambda: {}, risk_level="safe"))
+        reg.register(ToolSpec(name=extra, description=extra, args_model=_Empty, handler=dict, risk_level="safe"))
     router = ToolRouter(reg, max_tools=12)
     routed = router.route("Move notes.txt into the reports folder and rename it to meeting_notes.txt")
     assert "move_file" in routed and "rename_file" in routed

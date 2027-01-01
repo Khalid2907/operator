@@ -2,7 +2,7 @@ import hashlib
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,11 +10,11 @@ from app.rag.embeddings import LocalHashEmbedder, cosine_similarity
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _content_hash(conv_id: str, user_text: str) -> str:
-    h = hashlib.sha256(f"{conv_id}\0{user_text.strip()}".encode("utf-8")).hexdigest()
+    h = hashlib.sha256(f"{conv_id}\0{user_text.strip()}".encode()).hexdigest()
     return h[:24]
 
 

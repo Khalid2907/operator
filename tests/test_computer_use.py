@@ -6,7 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.orchestrator import Orchestrator
-from app.computer.controllers import ApplicationController, BrowserController, DesktopController
+from app.computer.controllers import (
+    ApplicationController,
+    BrowserController,
+    DesktopController,
+)
 from app.computer.fs_index import FilesystemIndex, is_sensitive_path
 from app.computer.native import NativeError
 from app.computer.perception import PerceptionEngine

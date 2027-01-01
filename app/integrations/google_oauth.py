@@ -26,7 +26,6 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -119,7 +118,7 @@ class GoogleOAuthConfig:
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802 - stdlib API
+    def do_GET(self) -> None:
         parsed = urlparse(self.path)
         server: Any = self.server
         if parsed.path != server.callback_path:
@@ -144,7 +143,7 @@ class _CallbackHandler(BaseHTTPRequestHandler):
             "<!doctype html><html><head><meta charset='utf-8'><title>Rivo</title></head>"
             f"<body style='font-family:-apple-system,system-ui,sans-serif;padding:32px'>"
             f"<h2>Rivo</h2><p>{message}</p></body></html>"
-        ).encode("utf-8")
+        ).encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -152,7 +151,7 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - silence callback logs
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
 

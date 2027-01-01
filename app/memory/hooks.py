@@ -12,10 +12,10 @@ Rules (ADR-010):
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import os
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from app.agent.memory import MemoryManager
@@ -31,7 +31,7 @@ _EMAIL_ADDR_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _compact_goal(goal: str, *, max_len: int = 140) -> str:

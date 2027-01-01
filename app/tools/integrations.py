@@ -9,7 +9,11 @@ from pydantic import BaseModel, Field
 from app.integrations.calendar import CalendarService
 from app.integrations.errors import IntegrationError
 from app.integrations.gmail import GmailService
-from app.integrations.google_oauth import CALENDAR_SCOPES, GMAIL_SCOPES, GoogleOAuthClient
+from app.integrations.google_oauth import (
+    CALENDAR_SCOPES,
+    GMAIL_SCOPES,
+    GoogleOAuthClient,
+)
 from app.tools.registry import ToolRegistry, ToolSpec
 
 

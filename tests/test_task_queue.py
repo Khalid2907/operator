@@ -1,6 +1,5 @@
 """Tests for the Freefall-style multi-task queue."""
 
-import asyncio
 import unittest
 
 from app.computer.task_queue import (

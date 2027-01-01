@@ -3,7 +3,7 @@ import os
 import re
 import statistics
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -123,7 +123,7 @@ def build_personal_voice_profile(
     context_profiles: dict[str, dict[str, Any]] = {}
     for ctx, guidance in _CONTEXT_BASE_GUIDANCE.items():
         cnt = ctx_counts.get(ctx, 0)
-        dom_lang = ctx_langs[ctx].most_common(1)[0][0] if ctx in ctx_langs and ctx_langs[ctx] else "en"
+        dom_lang = ctx_langs[ctx].most_common(1)[0][0] if ctx_langs.get(ctx) else "en"
         top_terms = [w for w, _ in ctx_words.get(ctx, Counter()).most_common(8)]
         context_profiles[ctx] = {
             "sample_count": cnt,
@@ -142,7 +142,7 @@ def build_personal_voice_profile(
 
     profile: dict[str, Any] = {
         "schema_version": 1,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "corpus_summary": {
             "conversations": stats["conversations"],
             "active_interactions": total,

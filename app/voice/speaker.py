@@ -14,7 +14,6 @@ zero PyTorch / pyannote / onnxruntime overhead on MacBook Air M5 16 GB).
 from __future__ import annotations
 
 import array
-import cmath
 import json
 import math
 import os
@@ -86,7 +85,7 @@ def _build_mel_filterbank(
         for i in range(num_bands + 2)
     ]
     bin_points = [
-        int(math.floor((fft_size + 1) * _mel_to_hz(m) / sample_rate))
+        math.floor((fft_size + 1) * _mel_to_hz(m) / sample_rate)
         for m in mel_points
     ]
     half_bins = fft_size // 2 + 1
@@ -385,9 +384,8 @@ class SpeakerDiarizer:
         for idx, (_sid, centroid, c_pitch, _count) in enumerate(self._clusters):
             sim = cosine_similarity(emb, centroid)
             # Pitch separation penalty prevents grouping distinct male/female voices
-            if pitch_hz is not None and c_pitch is not None:
-                if abs(pitch_hz - c_pitch) >= self.pitch_diff_hz_switch:
-                    sim -= 0.22
+            if pitch_hz is not None and c_pitch is not None and abs(pitch_hz - c_pitch) >= self.pitch_diff_hz_switch:
+                sim -= 0.22
             if sim > best_sim:
                 best_sim = sim
                 best_idx = idx
@@ -668,9 +666,12 @@ class SpeakerVerifier:
         enrolled_vec = [float(v) for v in self._profile["embedding"]]
         sim = cosine_similarity(summary.embedding, enrolled_vec)
         enrolled_pitch = self._profile.get("median_pitch_hz")
-        if enrolled_pitch is not None and summary.median_pitch_hz is not None:
-            if abs(summary.median_pitch_hz - float(enrolled_pitch)) >= 65.0:
-                sim = max(-1.0, sim - 0.18)
+        if (
+            enrolled_pitch is not None
+            and summary.median_pitch_hz is not None
+            and abs(summary.median_pitch_hz - float(enrolled_pitch)) >= 65.0
+        ):
+            sim = max(-1.0, sim - 0.18)
 
         if sim >= self.threshold:
             return VerificationResult(

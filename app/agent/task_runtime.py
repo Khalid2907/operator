@@ -7,10 +7,10 @@ deduplication across resumes.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import time
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from app.llm.schemas import ExecutionPlan

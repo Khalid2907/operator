@@ -26,7 +26,12 @@ from urllib.parse import urlparse
 
 import requests
 
-from app.voice.bilingual import BILINGUAL_WHISPER_PROMPT, LanguageMode, detect_language_profile, normalize_bilingual_transcript
+from app.voice.bilingual import (
+    BILINGUAL_WHISPER_PROMPT,
+    LanguageMode,
+    detect_language_profile,
+    normalize_bilingual_transcript,
+)
 from app.voice.freefall.languages import normalize_language
 from app.voice.freefall.sources import resample
 from app.voice.freefall.utterance import clean_transcript, heard_speech

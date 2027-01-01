@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -34,7 +34,7 @@ class StatusBadge(QLabel):
     """Semantic status pill for tasks, verification, permissions, and voice state."""
 
     # High-contrast badges readable on BOTH Obsidian Dark and Porcelain Light surfaces
-    _STYLES: dict[str, tuple[str, str, str]] = {
+    _STYLES: ClassVar[dict[str, tuple[str, str, str]]] = {
         "pending": ("rgba(100,116,139,0.16)", "#64748B", "rgba(100,116,139,0.34)"),
         "running": ("rgba(79,70,229,0.16)", "#6366F1", "rgba(79,70,229,0.38)"),
         "completed": ("rgba(16,185,129,0.16)", "#10B981", "rgba(16,185,129,0.38)"),
@@ -449,7 +449,6 @@ class EditorialMessageWidget(QFrame):
 
         is_user = role == "user"
         self.setObjectName("userMessageCard" if is_user else "assistantMessageBlock")
-        p = get_palette(theme)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16 if is_user else 6, 12 if is_user else 8, 16 if is_user else 6, 12 if is_user else 10)

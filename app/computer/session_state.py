@@ -1,6 +1,6 @@
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -37,7 +37,7 @@ class ComputerSessionState:
         arguments: dict[str, Any],
         outcome: dict[str, Any],
     ) -> None:
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = datetime.now(UTC).isoformat()
         ok = bool(outcome.get("ok"))
         result = outcome.get("result")
 
@@ -68,7 +68,7 @@ class ComputerSessionState:
                 name = str(result["app"].get("name", ""))
                 if name:
                     self.active_app = name
-            if "frontmost_after" in result and result["frontmost_after"]:
+            if result.get("frontmost_after"):
                 self.active_app = str(result["frontmost_after"])
             if "window_title" in result:
                 self.active_window_title = str(result["window_title"])
@@ -82,7 +82,7 @@ class ComputerSessionState:
                     for lk in result["links"][:10]
                     if isinstance(lk, dict) and lk.get("href")
                 ]
-            if "directory" in result and result["directory"]:
+            if result.get("directory"):
                 self.last_directory = str(result["directory"])
             if "files" in result and isinstance(result["files"], list):
                 self.last_listed_items = [
@@ -90,7 +90,7 @@ class ComputerSessionState:
                     for f in result["files"][:25]
                     if isinstance(f, dict) and (f.get("name") or f.get("path"))
                 ]
-            if "plan_id" in result and result["plan_id"]:
+            if result.get("plan_id"):
                 if result.get("dry_run"):
                     self.last_plan_id = str(result["plan_id"])
                 else:

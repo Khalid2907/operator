@@ -6,13 +6,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.computer.controllers import ApplicationController, BrowserController, DesktopController
-from app.computer.engine import ComputerUseEngine, ComputerUseError, EngineConfig
 from app.computer.command_grammar import (
-    CommandExecutor,
-    NORM1000,
     execute_command_lines,
 )
+from app.computer.controllers import (
+    BrowserController,
+    DesktopController,
+)
+from app.computer.engine import ComputerUseEngine, EngineConfig
 from app.computer.fs_index import FilesystemIndex
 from app.computer.handoff import HandoffController
 from app.computer.navigation_mode import NavigationController, NavigationMode
@@ -296,7 +297,6 @@ def register_computer_tools(
     """Register Rivo's computer-use perception, SkyDive handoff/overlay, browser, and index tools."""
     root = workspace_root.resolve()
     active_scope = scope or FileScope(workspace=root)
-    app_ctrl = ApplicationController(perception, desktop)
 
     # Freefall-style navigation mode (Dry-run / Background / Drive / Guide) gates
     # every mutating computer-use action, and the grammar executor runs command lines.
@@ -352,7 +352,6 @@ def register_computer_tools(
         cua.browser = browser
         if on_overlay is not None:
             cua._overlay_callback = on_overlay
-    grammar = CommandExecutor(desktop=desktop, perception=perception, navigation=navigation)
 
     def _emit_overlay(
         *,
@@ -723,7 +722,6 @@ def register_computer_tools(
 
     def set_navigation_mode(mode: str) -> dict[str, Any]:
         """Switch the active navigation mode (Freefall: dry-run / background / drive / guide)."""
-        from app.computer.navigation_mode import NavigationMode
 
         mode_map: dict[str, NavigationMode] = {
             "dry-run": "dry-run",

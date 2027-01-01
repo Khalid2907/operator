@@ -292,7 +292,7 @@ def register_desktop_tools(
         cleaned = url.strip()
         if not cleaned:
             return ""
-        if not (cleaned.startswith("https://") or cleaned.startswith("http://")):
+        if not cleaned.startswith(("https://", "http://")):
             raise ValueError(
                 f"Blocked URL '{url}': only http:// and https:// URLs are allowed."
             )

@@ -39,7 +39,12 @@ from app.voice.bilingual import LanguageMode, normalize_bilingual_transcript
 from app.voice.commands import classify_interruption
 from app.voice.freefall.early import EarlyTranscriber
 from app.voice.freefall.utterance import clean_transcript, heard_speech
-from app.voice.speaker import DiarizationResult, SpeakerDiarizer, SpeakerVerifier, VerificationResult
+from app.voice.speaker import (
+    DiarizationResult,
+    SpeakerDiarizer,
+    SpeakerVerifier,
+    VerificationResult,
+)
 from app.voice.state_machine import VoiceStateMachine
 from app.voice.stt import MacOSSpeechRecognizer, parse_ndjson_event
 
@@ -59,9 +64,7 @@ def is_trivial_noise(text: str) -> bool:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned or len(cleaned) < 2:
         return True
-    if cleaned in _NOISE_FILLERS:
-        return True
-    return False
+    return cleaned in _NOISE_FILLERS
 
 
 DEFAULT_WAKE_PHRASES_CSV = (
@@ -671,9 +674,8 @@ class WakeWordDaemon:
                             sensitivity=self.wake_sensitivity,
                             custom_wake_word=self.custom_wake_word,
                         )
-                        if intr.kind != "none" or wake_hit is not None:
-                            if self._on_barge_in is not None:
-                                self._on_barge_in(ev.text)
+                        if (intr.kind != "none" or wake_hit is not None) and self._on_barge_in is not None:
+                            self._on_barge_in(ev.text)
                     elif ev.type in {"utterance", "wake"}:
                         if self.is_paused:
                             if ev.audio_path:
@@ -706,9 +708,7 @@ class WakeWordDaemon:
                             self.state_machine.transition("listening", f"Ignored: {turn.decision.reason}")
                             continue
 
-                        if turn.wake_match is not None and not turn.command:
-                            self._on_wake(turn.wake_match)
-                        elif ev.type == "wake" and turn.wake_match is not None:
+                        if turn.wake_match is not None and not turn.command or ev.type == "wake" and turn.wake_match is not None:
                             self._on_wake(turn.wake_match)
                         elif self._on_utterance is not None and turn.command and not is_trivial_noise(turn.command):
                             self._on_utterance(turn.command)

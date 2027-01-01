@@ -27,17 +27,16 @@ Dry-run plans but never posts to the Mac (navigation_mode.NavigationController).
 
 from __future__ import annotations
 
-import math
 import re
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from app.computer.controllers import DesktopController
-from app.computer.navigation_mode import NavigationController, NavigationMode
+from app.computer.navigation_mode import NavigationController
 from app.computer.perception import PerceptionEngine
 
 _PIXELS, NORM1000 = "pixels", "norm1000"
@@ -51,7 +50,7 @@ Clock = Literal["observation", "transport", "inference", "dispatch", "app_respon
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
-_ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
+_ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.DOTALL)
 _MAX_TYPE_CHARS = 2_000
 _MAX_OPEN_CHARS = 200
 _MAX_LABEL_CHARS = 120
@@ -98,8 +97,9 @@ def _copy_image_to_macos_clipboard(path: Path) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=8,
+            check=False,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return False, f"Clipboard copy failed: {exc}"
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "osascript failed").strip()
@@ -210,7 +210,7 @@ def parse_line(
         raise ValueError(f"{NORM1000} needs the frame width and height, got {width}x{height}")
 
     s = _clean(line)
-    if not s or s.startswith("#") or s.startswith("//"):
+    if not s or s.startswith(("#", "//")):
         return None
     m = re.match(r"([A-Za-z_]+)\b(.*)$", s)
     if not m:
@@ -238,7 +238,7 @@ def parse_line(
         return _element_line(verb, verb_raw, verb_word, rest, raw, index, elements, bad)
 
     if verb == "point" and re.match(_NUM, rest):
-        pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
+        pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.DOTALL)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm is not None else None
         if pm is None or xy is None:
             return bad('point needs X Y: point X Y "label"')
@@ -265,9 +265,8 @@ def parse_line(
             return bad(f"type text longer than {_MAX_TYPE_CHARS} chars")
         if verb == "point" and not (text.strip() and len(text) <= _MAX_LABEL_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{_MAX_LABEL_CHARS} printable chars)")
-        if verb == "open":
-            if not (text.strip() and len(text) <= _MAX_OPEN_CHARS and text.isprintable()):
-                return bad(f"open needs an app, folder or link (1-{_MAX_OPEN_CHARS} printable chars)")
+        if verb == "open" and not (text.strip() and len(text) <= _MAX_OPEN_CHARS and text.isprintable()):
+            return bad(f"open needs an app, folder or link (1-{_MAX_OPEN_CHARS} printable chars)")
         if verb == "type":
             pass  # typed text length only (logged elsewhere)
         return Command(verb, {"text": text}, raw, index)
@@ -502,7 +501,7 @@ def _draw_line(
         return Command("clear", {}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
-    w, h = size
+    _w, _h = size
 
     if verb == "circle":
         v = _nums(tokens, 3) if len(tokens) >= 3 else None
@@ -691,12 +690,10 @@ class CommandExecutor:
 
     # -- mode gating --------------------------------------------------------
     def _check_mode(self, cmd: Command) -> tuple[bool, str]:
-        if self.navigation is not None and self.navigation.is_guide():
-            if cmd.verb not in GUIDE_VERBS:
-                return False, "Guide mode shows and draws only — it never clicks or types."
-        if self.navigation is not None and self.navigation.is_dry_run():
-            if cmd.verb in MUTATING:
-                return True, "Dry-run: planned but not posted."
+        if self.navigation is not None and self.navigation.is_guide() and cmd.verb not in GUIDE_VERBS:
+            return False, "Guide mode shows and draws only — it never clicks or types."
+        if self.navigation is not None and self.navigation.is_dry_run() and cmd.verb in MUTATING:
+            return True, "Dry-run: planned but not posted."
         return True, ""
 
     # -- execution ----------------------------------------------------------
@@ -725,7 +722,7 @@ class CommandExecutor:
             }
         try:
             result = self._run(cmd, clocks, mode_reason)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             clocks.dispatch_ms = (time.perf_counter() - dispatch_start) * 1000
             clocks.feedback_ms = 0.0
             return {
@@ -845,7 +842,6 @@ class CommandExecutor:
     def _run_element(self, cmd: Command, clocks: ActionClock, mode_reason: str) -> dict[str, Any]:
         verb = cmd.verb
         a = cmd.args
-        el = a["element"]
         el_id = a["el"]
         # Re-verify the element still exists in the live table (Freefall safety rule).
         live = self._element_table.get(el_id)

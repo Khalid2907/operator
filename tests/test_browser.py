@@ -2,7 +2,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from app.security.permissions import PermissionChecker
-from app.tools.browser import MAX_PAGE_CHARS, _PageTextParser, _validate_url, register_browser_tools
+from app.tools.browser import (
+    MAX_PAGE_CHARS,
+    _PageTextParser,
+    _validate_url,
+    register_browser_tools,
+)
 from app.tools.registry import ToolRegistry
 
 SAMPLE_HTML = """

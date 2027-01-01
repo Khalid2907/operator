@@ -174,9 +174,8 @@ def infer_capabilities(
     if tool_name == "browser_upload_file":
         caps.append("sensitive_upload" if args.get("sensitive", True) else "browser_control")
     raw_cmd = str(args.get("command_line") or "").lower()
-    if tool_name == "execute_command_line":
-        if any(w in raw_cmd for w in ("\\nopen ", " open http", " open \"http")):
-            caps.append("app_launch")
+    if tool_name == "execute_command_line" and any(w in raw_cmd for w in ("\\nopen ", " open http", " open \"http")):
+        caps.append("app_launch")
     if tool_name in {"gmail_send_email", "gmail_send_draft"}:
         caps.append("external_send")
     if tool_name == "calendar_create_event":
@@ -255,7 +254,7 @@ def build_preview(
         preview["command_line"] = redactor.redact_text(_text_preview(cmd, 1200))
         return preview
 
-    if tool_name in _NAME_CAPABILITIES and _NAME_CAPABILITIES[tool_name]:
+    if _NAME_CAPABILITIES.get(tool_name):
         preview["action"] = tool_name.replace("_", " ")
         for key in (
             "app_name",

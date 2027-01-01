@@ -1,0 +1,22 @@
+# Repository-wide Ruff configuration aligned with pyrightconfig.json.
+target-version = "py314"
+line-length = 120
+
+exclude = [
+    "References",
+    "references",
+    "data",
+    "workspace",
+    ".venv",
+    "*-data",
+]
+
+[lint]
+# Desktop UI callbacks, optional hardware/AppleScript/SQLite teardown hooks, and
+# agent resilience loops intentionally catch Exception defensively so background
+# tasks never crash the macOS desktop application.
+ignore = [
+    "BLE001",
+    "S110",
+    "S112",
+]

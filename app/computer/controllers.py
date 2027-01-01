@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -627,7 +627,7 @@ class BrowserController:
             "absolute_path": str(target),
             "url": url,
             "title": title,
-            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "captured_at": datetime.now(UTC).isoformat(),
             "size_bytes": target.stat().st_size,
             "sha256": compute_file_sha256(target),
         }
@@ -635,48 +635,49 @@ class BrowserController:
     def semantic_snapshot(self, *, max_elements: int = 40) -> dict[str, Any]:
         """Return structured interactive elements (DOM + accessibility attributes) for grounding."""
         backend = self._ensure_backend()
-        js = """
-        (() => {
-          const limit = %d;
-          const isVisible = (el) => {
+        limit = max(1, min(int(max_elements), 120))
+        js = f"""
+        (() => {{
+          const limit = {limit};
+          const isVisible = (el) => {{
             const r = el.getBoundingClientRect();
             const s = window.getComputedStyle(el);
             return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
-          };
-          const cssPath = (el) => {
+          }};
+          const cssPath = (el) => {{
             if (el.id) return '#' + CSS.escape(el.id);
             const name = el.getAttribute('name');
-            if (name) {
+            if (name) {{
               const sel = el.tagName.toLowerCase() + '[name="' + name.replace(/"/g, '\\\\"') + '"]';
               if (document.querySelectorAll(sel).length === 1) return sel;
-            }
+            }}
             const aria = el.getAttribute('aria-label');
-            if (aria) {
+            if (aria) {{
               const sel = el.tagName.toLowerCase() + '[aria-label="' + aria.replace(/"/g, '\\\\"') + '"]';
               if (document.querySelectorAll(sel).length === 1) return sel;
-            }
+            }}
             const parts = [];
             let node = el;
-            while (node && node.nodeType === 1 && node !== document.body) {
+            while (node && node.nodeType === 1 && node !== document.body) {{
               let part = node.tagName.toLowerCase();
               const parent = node.parentElement;
-              if (parent) {
+              if (parent) {{
                 const same = Array.from(parent.children).filter(c => c.tagName === node.tagName);
                 if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
-              }
+              }}
               parts.unshift(part);
-              if (node.id) { parts[0] = '#' + CSS.escape(node.id); break; }
+              if (node.id) {{ parts[0] = '#' + CSS.escape(node.id); break; }}
               node = parent;
-            }
+            }}
             return parts.join(' > ');
-          };
+          }};
           const nodes = Array.from(document.querySelectorAll(
             'a[href],button,input,textarea,select,[role=button],[role=link],[role=textbox],[role=checkbox],[role=tab],[contenteditable=true]'
           )).filter(isVisible).slice(0, limit);
-          return {
+          return {{
             url: window.location.href,
             title: document.title,
-            elements: nodes.map((el, idx) => ({
+            elements: nodes.map((el, idx) => ({{
               index: idx,
               tag: el.tagName.toLowerCase(),
               role: el.getAttribute('role') || el.tagName.toLowerCase(),
@@ -687,10 +688,10 @@ class BrowserController:
               href: el.href || '',
               selector: cssPath(el),
               sensitive: (el.getAttribute('type') || '').toLowerCase() === 'password'
-            }))
-          };
-        })()
-        """ % max(1, min(int(max_elements), 120))
+            }}))
+          }};
+        }})()
+        """
         if backend == "playwright":
             data = self._page.evaluate(js)
         else:
@@ -744,7 +745,7 @@ class BrowserController:
                     if selector:
                         matched = bool(
                             self._cdp.evaluate(
-                                "(() => !!document.querySelector(%s))()" % json.dumps(selector)
+                                f"(() => !!document.querySelector({json.dumps(selector)}))()"
                             )
                         )
                     elif text_contains:
@@ -809,8 +810,9 @@ class BrowserController:
                 raise LookupError(f"File input not found for selector '{selector}'.")
             self._cdp.send("DOM.setFileInputFiles", {"nodeId": node_id, "files": [str(path)]})
             names = self._cdp.evaluate(
-                "((sel) => { const el = document.querySelector(sel); return el ? Array.from(el.files || []).map(f => ({name: f.name, size: f.size})) : []; })(%s)"
-                % json.dumps(selector)
+                "((sel) => { const el = document.querySelector(sel); return el ? Array.from(el.files || []).map(f => ({name: f.name, size: f.size})) : []; })("
+                + json.dumps(selector)
+                + ")"
             ) or []
         uploaded_names = [str(n.get("name", "")) for n in names if isinstance(n, dict)]
         verified = path.name in uploaded_names
@@ -865,14 +867,16 @@ class BrowserController:
             # Use DOM click to avoid click()'s navigation wait on download responses.
             if selector.strip():
                 self._cdp.evaluate(
-                    "((sel) => { const el = document.querySelector(sel); if (el) el.click(); })(%s)"
-                    % json.dumps(selector.strip())
+                    "((sel) => { const el = document.querySelector(sel); if (el) el.click(); })("
+                    + json.dumps(selector.strip())
+                    + ")"
                 )
             elif text.strip():
                 self._cdp.evaluate(
                     "((q) => { const el = Array.from(document.querySelectorAll('a,button,[role=button]'))"
-                    ".find(e => (e.innerText || '').toLowerCase().includes(q)); if (el) el.click(); })(%s)"
-                    % json.dumps(text.strip().lower())
+                    ".find(e => (e.innerText || '').toLowerCase().includes(q)); if (el) el.click(); })("
+                    + json.dumps(text.strip().lower())
+                    + ")"
                 )
             deadline = time.monotonic() + max(1.0, timeout_ms / 1000.0)
             new_file: Path | None = None

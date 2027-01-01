@@ -31,7 +31,7 @@ HEADING = re.compile(
     r"^\s*(?:please[,\s]+)?(?:(?:do|run)\s+(?:these|the following)(?:\s+(?:tasks|things))?"
     r"|(?:my\s+)?(?:tasks|to-?dos|todo list|to do list))"
     r"(?:\s+(?:in order|one (?:after|by) (?:another|one)|for me))?\s*:\s*$",
-    re.I,
+    re.IGNORECASE,
 )
 # The whole line is the switch, and only the switch.
 KEEP_GOING = re.compile(
@@ -39,7 +39,7 @@ KEEP_GOING = re.compile(
     r"(?:\s+even)?\s+(?:if|when|on|after)"
     r"(?:\s+(?:one|a task|any task|one of them|any of them|a step|any|anything|something|it))?"
     r"\s+(?:fails?|failed|errors?|failures?|goes wrong|is refused|gets refused|refusals?)[\s.!]*$",
-    re.I,
+    re.IGNORECASE,
 )
 
 # How a task of a list ended, from its run's status.

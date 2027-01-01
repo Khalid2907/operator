@@ -321,7 +321,7 @@ class ToolRouter:
             )
         )
         # Filter out ambiguous OS app names that collide with common file/folder nouns
-        ambiguous_app_nouns = {"notes", "finder", "books", "photos", "music", "mail", "messages", "preview", "pages", "numbers", "text", "archive", "notes", "news", "home", "tips", "clock", "files"}
+        ambiguous_app_nouns = {"notes", "finder", "books", "photos", "music", "mail", "messages", "preview", "pages", "numbers", "text", "archive", "news", "home", "tips", "clock", "files"}
         effective_app_tokens = self._app_tokens - (ambiguous_app_nouns if (fs_hits > 0 or has_file_ext) and not explicit_app_launch else set())
         app_hits = len(tokens & effective_app_tokens)
         if app_hits > 0:
@@ -367,16 +367,16 @@ class ToolRouter:
 
         if session_state is not None:
             if session_state.last_screenshot_path and any(
-                w in tokens for w in {"ocr", "text", "analyze", "screenshot", "see", "image", "click"}
+                w in tokens for w in ("ocr", "text", "analyze", "screenshot", "see", "image", "click")
             ):
                 merged_scores["desktop_screen"] = merged_scores.get("desktop_screen", 0) + 2
                 merged_scores["desktop_utilities"] = merged_scores.get("desktop_utilities", 0) + 2
             if (session_state.last_plan_id or session_state.last_executed_tx_id) and any(
-                w in tokens for w in {"execute", "run", "proceed", "approve", "undo", "rollback", "confirm", "yes", "go"}
+                w in tokens for w in ("execute", "run", "proceed", "approve", "undo", "rollback", "confirm", "yes", "go")
             ):
                 merged_scores["filesystem"] = merged_scores.get("filesystem", 0) + 5
             if session_state.last_search_results and any(
-                w in tokens for w in {"first", "second", "result", "link", "open", "click"}
+                w in tokens for w in ("first", "second", "result", "link", "open", "click")
             ):
                 merged_scores["web_research"] = merged_scores.get("web_research", 0) + 4
 

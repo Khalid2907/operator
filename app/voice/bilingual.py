@@ -245,7 +245,7 @@ def is_incomplete_clause(partial_text: str) -> bool:
     last = tokens[-1]
     if last in _INCOMPLETE_TRAILING_WORDS:
         return True
-    if len(tokens) >= 2 and f"{tokens[-2]} {last}" in {
+    return len(tokens) >= 2 and f"{tokens[-2]} {last}" in {
         "after that",
         "and then",
         "so that",
@@ -255,6 +255,4 @@ def is_incomplete_clause(partial_text: str) -> bool:
         "بعد كده",
         "علشان كده",
         "و بعدين",
-    }:
-        return True
-    return False
+    }

@@ -23,8 +23,8 @@ from app.agent.trace import TraceRecorder
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
-from app.computer.task_queue import ListResult, TaskList, outcome, report as task_list_report, split
-from app.llm.ollama_client import OllamaClient
+from app.computer.task_queue import ListResult, TaskList, split
+from app.computer.task_queue import report as task_list_report
 from app.llm.profiles import ProfileName, get_profile
 from app.llm.provider import ModelProvider, provider_for_client
 from app.llm.router import ModelRouter
@@ -482,7 +482,7 @@ class Orchestrator:
                     not_run = task_list.items[i + 1 :]
                     why = "stopped" if item_outcome == "stopped" else f"task {i + 1} did not finish"
                     break
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 ran.append((text, "failed"))
                 per_task.append(
                     {
@@ -743,9 +743,8 @@ class Orchestrator:
 
         def _check_handoff_or_cancelled() -> str | None:
             cancelled_now = self._cancel_event.is_set()
-            if self.handoff is not None and not cancelled_now:
-                if not self.handoff.wait_if_paused():
-                    cancelled_now = True
+            if self.handoff is not None and not cancelled_now and not self.handoff.wait_if_paused():
+                cancelled_now = True
             if cancelled_now:
                 cancel_msg = "Stopped — you have full control. Say 'continue' anytime to resume from checkpoint."
                 _persist_checkpoint("cancelled")

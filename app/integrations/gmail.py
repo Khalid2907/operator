@@ -13,11 +13,11 @@ Design principles:
 from __future__ import annotations
 
 import base64
+import html
+import re
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import getaddresses, parseaddr
-import html
-import re
 from typing import Any
 from urllib.parse import quote
 

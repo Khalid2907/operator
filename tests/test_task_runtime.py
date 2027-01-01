@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
 import pytest
+from pydantic import BaseModel
 
 from app.agent.orchestrator import Orchestrator
 from app.agent.task_runtime import TaskGraph, TaskGraphError, TaskStepNode

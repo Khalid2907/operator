@@ -28,8 +28,7 @@ _CONTEXT_KEYWORDS: dict[ContextProfile, frozenset[str]] = {
             "sql", "mysql", "postgres", "fastapi", "git", "github", "docker", "api",
             "bug", "error", "traceback", "function", "class", "component", "commit",
             "push", "repo", "code", "coding", "debug", "refactor", "test", "script",
-            "terminal", "swift", "cpp", "algorithm", "backend", "frontend", "css",
-            "كود", "برمجة", "بايثون", "جافاسكريبت", "ايرور",
+            "terminal", "swift", "cpp", "algorithm", "backend", "frontend", "كود", "برمجة", "بايثون", "جافاسكريبت", "ايرور",
         }
     ),
     "technical": frozenset(
@@ -155,7 +154,7 @@ def classify_message_type(text: str) -> MessageType:
     stripped = text.strip()
     if _CORRECTION_RE.search(stripped):
         return "correction"
-    if stripped.endswith("?") or stripped.endswith("؟") or re.match(
+    if stripped.endswith(("?", "؟")) or re.match(
         r"^(?:what|why|how|when|where|who|which|can\s+you|could\s+you|do\s+you|is\s+it|ازاي|ايه|ليه|امتى|فين|هل)\b",
         stripped,
         re.IGNORECASE,

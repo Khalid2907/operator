@@ -17,7 +17,7 @@ import shutil
 import time
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +58,7 @@ _EXISTING_FOLDER_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _iso_mtime(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
 
 
 def _non_colliding_path(target: Path, reserved: set[Path]) -> tuple[Path, bool]:
@@ -364,8 +364,8 @@ class DirectoryOrganizer:
         tx = OrganizationTransaction(
             tx_id=tx_id,
             root_dir=str(target),
-            created_at=datetime.now(timezone.utc).isoformat(),
-            updated_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(UTC).isoformat(),
+            updated_at=datetime.now(UTC).isoformat(),
             status="planned",
             operations=operations,
             skipped=skipped,
@@ -503,9 +503,7 @@ class DirectoryOrganizer:
                 )
 
         tx.created_dirs = sorted(created_dirs_set)
-        if cancelled:
-            tx.status = "partial"
-        elif failed and verified > 0:
+        if cancelled or failed and verified > 0:
             tx.status = "partial"
         elif failed and verified == 0:
             tx.status = "failed"

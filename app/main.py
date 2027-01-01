@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-
 from pydantic import BaseModel, Field
 
 from app.agent.context import ConversationBuffer
@@ -14,8 +13,8 @@ from app.agent.planner import Planner
 from app.computer.controllers import BrowserController, DesktopController
 from app.computer.fs_index import FilesystemIndex
 from app.computer.handoff import HandoffController
-from app.computer.navigation_mode import NavigationController
 from app.computer.native import NativeBridge
+from app.computer.navigation_mode import NavigationController
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.fs.scope import FileScope

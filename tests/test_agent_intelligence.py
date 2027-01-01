@@ -10,7 +10,6 @@ from app.agent.context import ConversationBuffer, compact_tool_outcome
 from app.agent.orchestrator import Orchestrator
 from app.computer.native import NativeError
 from app.computer.perception import PerceptionEngine
-from app.computer.session_state import ComputerSessionState
 from app.llm.profiles import get_profile
 from app.llm.schemas import ExecutionPlan, PlanStep
 from app.security.permissions import PermissionChecker

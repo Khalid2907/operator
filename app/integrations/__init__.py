@@ -6,16 +6,16 @@ Everything in this package is:
 - honest about verification and failure (no fake "sent" or "verified" results).
 """
 
-from app.integrations.errors import IntegrationError, IntegrationErrorCode
+from app.integrations.calendar import CalendarService
 from app.integrations.credentials import IntegrationCredentialStore
+from app.integrations.errors import IntegrationError, IntegrationErrorCode
+from app.integrations.gmail import GmailService
 from app.integrations.google_oauth import (
     CALENDAR_SCOPES,
     GMAIL_SCOPES,
     GoogleOAuthClient,
     GoogleOAuthConfig,
 )
-from app.integrations.gmail import GmailService
-from app.integrations.calendar import CalendarService
 
 __all__ = [
     "CALENDAR_SCOPES",

@@ -1,7 +1,7 @@
-from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -187,7 +187,7 @@ class ToolRegistry:
         def _target() -> None:
             try:
                 box["value"] = handler(**clean_args)
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
                 box["error"] = exc
             finally:
                 done.set()

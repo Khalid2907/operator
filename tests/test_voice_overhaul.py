@@ -12,7 +12,6 @@ import array
 import math
 import os
 import subprocess
-import wave
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -39,7 +38,11 @@ from app.voice.bilingual import (
     is_incomplete_clause,
     normalize_bilingual_transcript,
 )
-from app.voice.commands import classify_interruption, detect_handoff_command, is_stop_command
+from app.voice.commands import (
+    classify_interruption,
+    detect_handoff_command,
+    is_stop_command,
+)
 from app.voice.longform import (
     ChunkTranscript,
     LongFormTranscriber,

@@ -2,7 +2,7 @@ import json
 import os
 import plistlib
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 LAUNCH_AGENT_LABEL = "com.khalid.rivo"
 DEFAULT_APP_EXECUTABLE = Path("/Applications/Rivo.app/Contents/MacOS/Rivo")
@@ -51,7 +51,7 @@ def set_launch_at_login(
 class VoicePreferencesStore:
     """Persist Rivo voice, VAD, speaker verification & UI settings locally (`~/.rivo-private/voice_settings.json`)."""
 
-    DEFAULTS: dict[str, Any] = {
+    DEFAULTS: ClassVar[dict[str, Any]] = {
         "run_in_background": True,
         "always_on_voice": False,
         "background_wake_only": True,

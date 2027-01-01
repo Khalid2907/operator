@@ -8,10 +8,17 @@ from app.agent.orchestrator import Orchestrator
 from app.personal_voice.analyzer import build_personal_voice_profile
 from app.personal_voice.engine import PersonalVoiceEngine, register_personal_voice_tools
 from app.personal_voice.importer import import_chatgpt_export
-from app.personal_voice.language import classify_context, classify_message_type, detect_language_mix
+from app.personal_voice.language import (
+    classify_context,
+    classify_message_type,
+    detect_language_mix,
+)
 from app.personal_voice.sanitizer import contains_sensitive_payload, scrub_for_training
 from app.personal_voice.store import PersonalVoiceStore
-from app.personal_voice.trainer import export_sft_dataset, generate_personalized_modelfile
+from app.personal_voice.trainer import (
+    export_sft_dataset,
+    generate_personalized_modelfile,
+)
 from app.security.permissions import PermissionChecker
 from app.tools.registry import ToolRegistry
 from scripts.privacy_guard import check_path_violation

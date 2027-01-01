@@ -23,9 +23,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.main import build_runtime  # noqa: E402
-from app.security.permissions import PermissionChecker  # noqa: E402
-from tests.fixtures.fs_fixture import (  # noqa: E402
+from app.main import build_runtime
+from app.security.permissions import PermissionChecker
+from tests.fixtures.fs_fixture import (
     ROOT_LOOSE_FILES,
     build_fixture,
     content_inventory,
@@ -176,7 +176,7 @@ def run_scenario(sc: Scenario, model: str | None) -> Result:
     t0 = time.perf_counter()
     try:
         answer = rt["agent"].run(sc.prompt)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         answer = f"[CRASH] {exc}"
     dur = time.perf_counter() - t0
     passed, detail = sc.check(ws, answer)

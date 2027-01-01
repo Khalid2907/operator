@@ -16,7 +16,6 @@ from unittest.mock import patch
 import pytest
 
 from app.computer.compatibility import CompatibilityRegistry, get_compatibility_registry
-from app.computer.controllers import DesktopController
 from app.computer.engine import ComputerUseEngine, ComputerUseError, EngineConfig
 from app.computer.fs_index import FilesystemIndex
 from app.computer.handoff import HandoffController

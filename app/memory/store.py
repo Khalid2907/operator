@@ -2,7 +2,7 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,6 @@ from app.memory.models import (
     MemoryRecord,
     MemoryRelation,
     MemoryScope,
-    MemorySensitivity,
     MemoryStatus,
 )
 from app.rag.embeddings import Embedder, LocalHashEmbedder
@@ -50,7 +49,7 @@ def _safe_project_slug(project_name: str | None) -> str:
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def contains_sensitive_credential(text: str) -> bool:

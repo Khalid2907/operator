@@ -27,8 +27,19 @@ from app.voice.freefall.local_whisper import (
     probe_local,
     safe_url,
 )
-from app.voice.freefall.sources import CHUNK_MS, read_wav, resample, wav_chunks, write_wav
-from app.voice.freefall.utterance import SILENCE_DBFS, clean_transcript, heard_speech, is_stop
+from app.voice.freefall.sources import (
+    CHUNK_MS,
+    read_wav,
+    resample,
+    wav_chunks,
+    write_wav,
+)
+from app.voice.freefall.utterance import (
+    SILENCE_DBFS,
+    clean_transcript,
+    heard_speech,
+    is_stop,
+)
 from app.voice.freefall.vad import EnergyVAD, VADEvent, rms_dbfs
 
 __all__ = [

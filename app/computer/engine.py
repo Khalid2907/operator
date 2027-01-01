@@ -26,7 +26,6 @@ from app.computer.controllers import BrowserController, DesktopController
 from app.computer.handoff import HandoffController
 from app.computer.navigation_mode import NavigationController
 from app.computer.perception import PerceptionEngine
-from app.security.permissions import detect_semantic_ui_risk
 
 
 class ComputerUseError(RuntimeError):
@@ -119,9 +118,8 @@ class ComputerUseEngine:
     def _precheck(self, action: str, *, mutating: bool = True) -> dict[str, Any]:
         """Enforce handoff (cancel/pause) and navigation mode before ANY mutating action."""
         self._check_cancelled()
-        if self.handoff is not None and self.handoff.is_paused():
-            if not self.handoff.wait_if_paused():
-                raise ComputerUseError("Task was cancelled while paused.", "cancelled")
+        if self.handoff is not None and self.handoff.is_paused() and not self.handoff.wait_if_paused():
+            raise ComputerUseError("Task was cancelled while paused.", "cancelled")
         self._check_cancelled()
         if mutating and self.navigation is not None:
             if self.navigation.is_guide():
@@ -620,7 +618,6 @@ class ComputerUseEngine:
                     raise
                 # Focus click failure should not prevent typing into an already-focused field,
                 # but record the failed focus so the caller can see it in the receipt.
-                pass
         before = self._desktop_state(app_name)
         try:
             typed = self.desktop.type_text(text, multiline_safe=multiline_safe)

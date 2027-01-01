@@ -174,8 +174,8 @@ def _normalize_mod(mod: str) -> str:
 def detect_semantic_ui_risk(tool_name: str, arguments: dict[str, Any]) -> str | None:
     """Detect high-impact UI actions (send, delete, buy, pay, Cmd+Q) from actual tool arguments."""
     if tool_name in {"click_on_screen", "click_element", "browser_click"}:
-        for field in ("target", "query", "text", "selector"):
-            val = str(arguments.get(field) or "").strip()
+        for arg_name in ("target", "query", "text", "selector"):
+            val = str(arguments.get(arg_name) or "").strip()
             if val and _RISKY_UI_LABEL_RE.search(val):
                 return f"semantic_ui_risk:target='{val[:60]}'"
 

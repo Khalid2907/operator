@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -7,6 +8,8 @@ from typing import Any
 import requests
 
 from app.llm.profiles import InferenceMetrics
+
+_logger = logging.getLogger(__name__)
 
 # Qwen 3.5 occasionally leaks `/think` or `/no_think` directives into content or tool arguments.
 _QWEN_THINK_TAG_RE = re.compile(r"(?:^|\s)/(?:no_)?think(?:\s|$)", re.IGNORECASE)
@@ -80,7 +83,7 @@ class OllamaClient:
                 timeout=30,
             )
             return response.ok
-        except Exception:
+        except requests.RequestException:
             return False
 
     def _record_metrics(self, data: dict[str, Any], total_ms: int) -> None:
@@ -176,8 +179,8 @@ class OllamaClient:
                         if on_token is not None:
                             try:
                                 on_token(piece)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _logger.debug("on_token callback ignored error: %s", exc)
                     if msg.get("tool_calls"):
                         tool_calls.extend(msg["tool_calls"])
                     if chunk.get("done"):
@@ -244,5 +247,5 @@ class OllamaClient:
         data = response.json()
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list):
-            raise ValueError("Ollama /api/embed response missing 'embeddings' list.")
+            raise TypeError("Ollama /api/embed response missing 'embeddings' list.")
         return embeddings

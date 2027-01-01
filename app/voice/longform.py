@@ -175,7 +175,7 @@ def reconcile_overlap(left_text: str, right_text: str, *, max_window_words: int 
             if _tokens_similar(left_norm[len(left_words) - k + idx], right_norm[idx]):
                 matches += 1
         # Require 100% match for 1-2 words, >= 80% for 3+ words
-        required = k if k <= 2 else max(2, int(round(k * 0.8)))
+        required = k if k <= 2 else max(2, round(k * 0.8))
         if matches >= required:
             best_overlap = k
             best_right_skip = k
@@ -186,7 +186,7 @@ def reconcile_overlap(left_text: str, right_text: str, *, max_window_words: int 
         tail_start = max(0, len(left_words) - max_window_words)
         head_limit = min(len(right_words), max_window_words)
         for li in range(tail_start, len(left_words) - 1):
-            for ri in range(0, min(4, head_limit - 1)):
+            for ri in range(min(4, head_limit - 1)):
                 span = 0
                 while (
                     li + span < len(left_words)

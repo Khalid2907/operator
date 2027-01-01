@@ -7,11 +7,11 @@ import email
 import hashlib
 import json
 import stat
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
-import urllib.error
-import urllib.request
 
 import pytest
 
@@ -402,7 +402,7 @@ def test_oauth_pkce_loopback_and_refresh(tmp_path: Path) -> None:
 
 
 def test_gmail_search_read_draft_revise_and_verified_send_approval(tmp_path: Path) -> None:
-    server, oauth, gmail, _, registry = _make_connected_stack(tmp_path)
+    server, _oauth, _gmail, _, registry = _make_connected_stack(tmp_path)
 
     # 1. Search & read thread
     checker_auto = PermissionChecker(mode="autonomous", approval_handler=lambda _t, _a: False)
@@ -523,7 +523,7 @@ def test_gmail_honest_failure_and_outcome_unknown(tmp_path: Path) -> None:
 
 
 def test_gmail_401_auto_refresh_and_calendar_scope_expansion(tmp_path: Path) -> None:
-    server, oauth, gmail, cal, registry = _make_connected_stack(tmp_path, scopes=GMAIL_SCOPES)
+    server, _oauth, gmail, _cal, registry = _make_connected_stack(tmp_path, scopes=GMAIL_SCOPES)
     server.force_401_once = True
     res = gmail.search_threads(query="branding")
     assert res["count"] == 1  # refreshed transparently after 401
@@ -563,13 +563,14 @@ def test_router_routes_email_and_calendar_to_api_tools(tmp_path: Path) -> None:
     _, _, _, _, registry = _make_connected_stack(tmp_path)
     # Add dummy tools so routing engages (> max_tools)
     from pydantic import BaseModel
+
     from app.tools.registry import ToolSpec
 
     class _Dummy(BaseModel):
         pass
 
     for i in range(15):
-        registry.register(ToolSpec(name=f"dummy_{i}", description="x", args_model=_Dummy, handler=lambda: {}, risk_level="safe"))
+        registry.register(ToolSpec(name=f"dummy_{i}", description="x", args_model=_Dummy, handler=dict, risk_level="safe"))
     router = ToolRouter(registry, max_tools=12)
     routed_email = router.route("Find the latest email from my client and draft a reply")
     assert "gmail_search_threads" in routed_email

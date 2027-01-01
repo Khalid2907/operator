@@ -8,13 +8,13 @@ import shutil
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def fast_fingerprint(path: Path, *, full_hash_max_bytes: int = 32 * 1024 * 1024) -> str:
@@ -134,7 +134,7 @@ class TransactionStore:
         for p in files:
             try:
                 tx = OrganizationTransaction.from_dict(json.loads(p.read_text(encoding="utf-8")))
-            except Exception:
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
             if status is None or tx.status == status:
                 return tx
@@ -156,7 +156,7 @@ class TransactionStore:
                         "updated_at": tx.updated_at,
                     }
                 )
-            except Exception:
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
         return out
 

@@ -3,12 +3,11 @@
 import unittest
 
 from app.computer.command_grammar import (
+    NORM1000,
     Command,
     CommandExecutor,
     LineParser,
-    NORM1000,
     Rejected,
-    execute_command_lines,
     grid_to_frame,
     parse_all,
 )

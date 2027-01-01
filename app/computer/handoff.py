@@ -99,7 +99,6 @@ class HandoffController:
         with self._lock:
             if self._navigation is None:
                 return None
-            cb = self._on_state_change
         return self._navigation.set_mode(new_mode, reason, expected_generation=expected_generation)
 
     def navigation_change(self) -> Any:

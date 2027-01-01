@@ -3,7 +3,7 @@
 import unittest
 
 from app.computer.handoff import HandoffController
-from app.voice.live_mode import LiveVoiceSession, LiveState
+from app.voice.live_mode import LiveVoiceSession
 
 
 class HandoffRecorder(HandoffController):

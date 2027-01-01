@@ -232,9 +232,8 @@ def try_instant_command(
 
     m = _SIMPLE_OPEN_RE.match(cleaned)
     if m and desktop is not None:
-        if permissions is not None:
-            if permissions.effective_policies().get("app_launch") != "allow":
-                return None
+        if permissions is not None and permissions.effective_policies().get("app_launch") != "allow":
+            return None
         candidate = m.group(1).strip()
         words = set(candidate.lower().split())
         if words & _MULTI_STEP_GUARD_WORDS:

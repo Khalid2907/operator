@@ -24,7 +24,7 @@ class PlanStep(BaseModel):
     status: StepStatus = Field(default="pending", description="Live execution status of this step")
 
     @model_validator(mode="after")
-    def _populate_defaults(self) -> "PlanStep":
+    def _populate_defaults(self) -> PlanStep:
         if not self.step_id:
             self.step_id = f"s{self.step_number}"
         if not self.objective:

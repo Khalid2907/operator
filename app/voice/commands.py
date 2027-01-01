@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from app.voice.bilingual import normalize_bilingual_transcript, strip_diacritics_and_normalize
+from app.voice.bilingual import (
+    normalize_bilingual_transcript,
+    strip_diacritics_and_normalize,
+)
 from app.voice.freefall.utterance import is_stop as _freefall_is_stop
 
 ApprovalDecision = Literal["approve", "deny"]

@@ -145,10 +145,8 @@ def _is_table_separator(line: str) -> bool:
 
 def _split_table_row(line: str) -> list[str]:
     stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
+    stripped = stripped.removeprefix("|")
+    stripped = stripped.removesuffix("|")
     return [cell.strip() for cell in stripped.split("|")]
 
 
@@ -222,9 +220,11 @@ def markdown_to_html(markdown_text: str, *, theme: str = "dark") -> str:
                 i += 1
 
             table_parts = [
-                "<table cellspacing='0' cellpadding='6' "
-                f"style='border-collapse:collapse; width:100%; margin:8px 0; "
-                f"border:1px solid {tbl_bd}; font-size:12px;'>",
+                (
+                    "<table cellspacing='0' cellpadding='6' "
+                    f"style='border-collapse:collapse; width:100%; margin:8px 0; "
+                    f"border:1px solid {tbl_bd}; font-size:12px;'>"
+                ),
                 f"<thead><tr style='background:{th_bg}; color:{th_fg};'>",
             ]
             for h in headers:

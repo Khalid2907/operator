@@ -73,16 +73,16 @@ class InstantCommandTests(unittest.TestCase):
         self.assertEqual(d.calls, [("press", "tab", ["command"])])
 
         d2 = _FakeDesktop()
-        r2 = self.run_phrase("previous tab", d2)
+        self.run_phrase("previous tab", d2)
         self.assertEqual(d2.calls, [("press", "tab", ["command", "shift"])])
 
     def test_zoom(self) -> None:
         d = _FakeDesktop()
-        r = self.run_phrase("zoom in", d)
+        self.run_phrase("zoom in", d)
         self.assertEqual(d.calls, [("press", "=", ["command"])])
 
         d2 = _FakeDesktop()
-        r2 = self.run_phrase("zoom out", d2)
+        self.run_phrase("zoom out", d2)
         self.assertEqual(d2.calls, [("press", "-", ["command"])])
 
     def test_type_quoted(self) -> None:

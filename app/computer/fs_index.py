@@ -3,7 +3,7 @@ import os
 import sqlite3
 import stat
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -214,7 +214,7 @@ class FilesystemIndex:
         indexed = 0
         skipped_sensitive = 0
         skipped_errors = 0
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
 
         with self._lock:
             for dirpath, dirnames, filenames in os.walk(root):
@@ -251,7 +251,7 @@ class FilesystemIndex:
                         except OSError:
                             preview = ""
 
-                    mod_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+                    mod_iso = datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat()
                     perms = stat.filemode(st.st_mode)
                     self._conn.execute(
                         """

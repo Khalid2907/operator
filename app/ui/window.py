@@ -75,7 +75,6 @@ from app.voice.bilingual import LanguageMode
 from app.voice.commands import (
     classify_interruption,
     detect_handoff_command,
-    is_stop_command,
     parse_voice_approval,
     play_sound_cue,
 )
