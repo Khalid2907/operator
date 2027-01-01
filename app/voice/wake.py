@@ -37,6 +37,8 @@ from app.voice.asr import AppleSpeechFileBackend, HybridASREngine
 from app.voice.audio_pipeline import read_wav_pcm16
 from app.voice.bilingual import LanguageMode, normalize_bilingual_transcript
 from app.voice.commands import classify_interruption
+from app.voice.freefall.early import EarlyTranscriber
+from app.voice.freefall.utterance import clean_transcript, heard_speech
 from app.voice.speaker import DiarizationResult, SpeakerDiarizer, SpeakerVerifier, VerificationResult
 from app.voice.state_machine import VoiceStateMachine
 from app.voice.stt import MacOSSpeechRecognizer, parse_ndjson_event
@@ -350,6 +352,20 @@ class WakeWordDaemon:
             )
             self._thread.start()
 
+        # Warm local loopback whisper-server (127.0.0.1) asynchronously in live desktop mode
+        if (
+            os.getenv("QT_QPA_PLATFORM") != "offscreen"
+            and os.getenv("RIVO_WARM_WHISPER_SERVER", "1") != "0"
+            and self.asr_engine.whisper_server is not None
+            and self.asr_engine.whisper_server.is_supported()
+        ):
+            threading.Thread(
+                target=self.asr_engine.ensure_warm_server,
+                kwargs={"wait_s": 12.0},
+                name="rivo-whisper-warmup",
+                daemon=True,
+            ).start()
+
     def stop(self) -> None:
         with self._lock:
             self._running = False
@@ -359,12 +375,26 @@ class WakeWordDaemon:
             td = self._temp_dir_obj
             self._temp_dir_obj = None
         self._terminate_proc(proc)
+        self.asr_engine.stop_warm_server()
         if td is not None:
             try:
                 td.cleanup()
             except Exception:
                 pass
         self._notify_state("stopped")
+
+    def create_early_transcriber(self, *, pause_ms: int = 300) -> EarlyTranscriber:
+        """Create a Freefall speculative EarlyTranscriber backed by Rivo's local HybridASREngine."""
+
+        def _sync_transcribe(pcm: bytes, rate: int) -> str:
+            res = self.asr_engine.transcribe(pcm, rate, language_mode=self.language_mode)
+            return res.text if res.status == "final" else ""
+
+        return EarlyTranscriber(
+            transcribe_sync=_sync_transcribe,
+            rate=16000,
+            pause_ms=pause_ms,
+        )
 
     def restart(self) -> None:
         was_running = self.is_running
@@ -445,16 +475,19 @@ class WakeWordDaemon:
         """
         pcm16 = b""
         asr_backend = "apple-stream"
-        final_text = normalize_bilingual_transcript(stream_text)
+        final_text = normalize_bilingual_transcript(clean_transcript(stream_text))
 
         if audio_path:
             p = Path(audio_path)
             try:
                 if p.is_file():
                     pcm16, sr = read_wav_pcm16(str(p))
-                    # Refine with local whisper.cpp Metal when bilingual / Arabic / long-form audio
+                    # Pre-ASR silence gate (Freefall): skip Whisper on near-silent clips
+                    has_voice = heard_speech(pcm16, sr)
+                    whisper_ready = self.asr_engine.whisper.is_available() or self.asr_engine.whisper_server_running
                     need_whisper = (
-                        self.asr_engine.whisper.is_available()
+                        whisper_ready
+                        and has_voice
                         and (
                             self.language_mode in {"bilingual", "ar-EG"}
                             or len(pcm16) >= sr * 2 * 10
@@ -603,6 +636,16 @@ class WakeWordDaemon:
                         self._notify_state("paused" if self.is_paused else ("live" if m_now == "open" else "listening"))
                     elif ev.type == "wake_paused":
                         self._paused_ack.set()
+                    elif ev.type == "mic_stalled":
+                        self.state_machine.transition("error", ev.message or "Microphone audio stalled")
+                        self._notify_state("mic_stalled")
+                        if ev.message:
+                            self._notify_error(ev.message)
+                    elif ev.type == "mic_recovered":
+                        consecutive_failures = 0
+                        m_now = self.mode
+                        self.state_machine.transition("listening", "Microphone audio recovered")
+                        self._notify_state("paused" if self.is_paused else ("live" if m_now == "open" else "listening"))
                     elif ev.type == "speech_start":
                         if not self.is_paused:
                             self.state_machine.transition("speech_detected", "VAD speech onset")

@@ -23,7 +23,9 @@ from app.voice.bilingual import (
     detect_language_profile,
     normalize_bilingual_transcript,
 )
-from app.voice.longform import LongFormTranscriber, TranscriptResult
+from app.voice.freefall.local_whisper import LocalWhisperClient, LocalWhisperServer
+from app.voice.freefall.utterance import clean_transcript, heard_speech
+from app.voice.longform import ASRTranscriber, LongFormTranscriber, TranscriptResult
 
 DEFAULT_WHISPER_MODEL_PATHS: tuple[Path, ...] = (
     Path.home() / ".rivo-private" / "models" / "whisper" / "ggml-small-q5_1.bin",
@@ -101,6 +103,8 @@ class WhisperCppBackend:
         model = self.model_path
         if cli is None or model is None:
             raise RuntimeError("whisper-cli or GGML model is not installed.")
+        if not heard_speech(pcm16, sample_rate):
+            return "", "en"
 
         wav_bytes = pcm16_to_wav(pcm16, sample_rate)
         lang_flag = "auto"
@@ -152,10 +156,10 @@ class WhisperCppBackend:
                 segments = payload.get("transcription") or []
                 text = " ".join(str(seg.get("text", "")).strip() for seg in segments).strip()
                 detected_lang = str((payload.get("result") or {}).get("language", "")).strip()
-                cleaned = normalize_bilingual_transcript(text)
+                cleaned = normalize_bilingual_transcript(clean_transcript(text))
                 return cleaned, detected_lang or detect_language_profile(cleaned)
 
-            cleaned = normalize_bilingual_transcript(proc.stdout)
+            cleaned = normalize_bilingual_transcript(clean_transcript(proc.stdout))
             return cleaned, detect_language_profile(cleaned)
 
 
@@ -183,6 +187,8 @@ class AppleSpeechFileBackend:
         prompt: str = "",
     ) -> tuple[str, str]:
         _ = prompt
+        if not heard_speech(pcm16, sample_rate):
+            return "", "en"
         binary = self._resolve_binary()
         wav_bytes = pcm16_to_wav(pcm16, sample_rate)
         locale = "ar-EG" if language_mode == "ar-EG" else "en-US"
@@ -213,33 +219,58 @@ class AppleSpeechFileBackend:
                     err_msg = str(ev.get("message", ""))
             if err_msg and not best:
                 raise RuntimeError(err_msg)
-            cleaned = normalize_bilingual_transcript(best)
+            cleaned = normalize_bilingual_transcript(clean_transcript(best))
             return cleaned, detect_language_profile(cleaned)
 
 
 class HybridASREngine:
-    """Selects optimal local ASR backend (whisper.cpp Metal -> Apple Speech fallback) + long-form stitching."""
+    """Selects optimal local ASR backend (warm whisper-server -> whisper.cpp CLI -> Apple Speech)."""
 
     def __init__(
         self,
         *,
         whisper: WhisperCppBackend | None = None,
         apple: AppleSpeechFileBackend | None = None,
+        whisper_server: LocalWhisperServer | None = None,
+        whisper_client: LocalWhisperClient | None = None,
         chunk_seconds: float = 25.0,
         overlap_seconds: float = 3.0,
         on_phase: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.whisper = whisper or WhisperCppBackend()
         self.apple = apple
+        self.whisper_server: LocalWhisperServer | None = whisper_server or (
+            LocalWhisperServer(self.whisper.model_path) if self.whisper.model_path is not None else None
+        )
+        self.whisper_client: LocalWhisperClient | None = whisper_client or (
+            LocalWhisperClient(self.whisper_server.base_url) if self.whisper_server is not None else None
+        )
         self.chunk_seconds = chunk_seconds
         self.overlap_seconds = overlap_seconds
         self._on_phase = on_phase
+
+    @property
+    def whisper_server_running(self) -> bool:
+        return bool(self.whisper_server is not None and self.whisper_server.is_running())
+
+    def ensure_warm_server(self, *, wait_s: float = 8.0) -> bool:
+        """Start the local loopback whisper-server (127.0.0.1) for ~150 ms warm Metal GPU ASR."""
+        if self.whisper_server is None or not self.whisper_server.is_supported():
+            return False
+        return self.whisper_server.start(wait_s=wait_s)
+
+    def stop_warm_server(self) -> None:
+        if self.whisper_server is not None:
+            self.whisper_server.stop()
 
     def status(self) -> dict[str, Any]:
         return {
             "whisper_available": self.whisper.is_available(),
             "whisper_cli": str(self.whisper.cli_path) if self.whisper.cli_path else None,
             "whisper_model": str(self.whisper.model_path) if self.whisper.model_path else None,
+            "whisper_server_supported": bool(self.whisper_server and self.whisper_server.is_supported()),
+            "whisper_server_running": self.whisper_server_running,
+            "whisper_server_url": self.whisper_client.base_url if self.whisper_client else None,
             "apple_file_available": bool(self.apple and self.apple.is_available()),
         }
 
@@ -254,15 +285,40 @@ class HybridASREngine:
         fallback_text: str = "",
         is_cancelled: Callable[[], bool] | None = None,
     ) -> TranscriptResult:
-        """Transcribe short or multi-minute PCM audio with automatic backend selection and fallback."""
-        use_whisper = self.whisper.is_available() and (prefer_whisper or language_mode in {"bilingual", "ar-EG"})
-        backends = []
+        """Transcribe short or multi-minute PCM audio with silence gating, warm server & fallback."""
+        cleaned_fallback = normalize_bilingual_transcript(clean_transcript(fallback_text))
+        if not heard_speech(pcm16, sample_rate):
+            if cleaned_fallback:
+                return TranscriptResult(
+                    text=cleaned_fallback,
+                    status="final",
+                    language=detect_language_profile(cleaned_fallback),
+                    backend="apple-stream-fallback",
+                )
+            return TranscriptResult(
+                text="",
+                status="incomplete",
+                language="en",
+                backend="silence-gate",
+            )
+
+        warm_ready = self.whisper_client is not None and self.whisper_client.is_available()
+        whisper_ready = warm_ready or self.whisper.is_available()
+        use_whisper = whisper_ready and (prefer_whisper or language_mode in {"bilingual", "ar-EG"})
+
+        backends: list[ASRTranscriber] = []
         if use_whisper:
-            backends.append(self.whisper)
+            if warm_ready and self.whisper_client is not None:
+                backends.append(self.whisper_client)
+            if self.whisper.is_available():
+                backends.append(self.whisper)
         if self.apple is not None and self.apple.is_available():
             backends.append(self.apple)
-        if not use_whisper and self.whisper.is_available():
-            backends.append(self.whisper)
+        if not use_whisper:
+            if warm_ready and self.whisper_client is not None:
+                backends.append(self.whisper_client)
+            if self.whisper.is_available():
+                backends.append(self.whisper)
 
         last_result: TranscriptResult | None = None
         for backend in backends:
@@ -286,7 +342,6 @@ class HybridASREngine:
                 return res
 
         # Graceful fallback to streamed Apple Speech partial if local file decode couldn't run
-        cleaned_fallback = normalize_bilingual_transcript(fallback_text)
         if cleaned_fallback:
             return TranscriptResult(
                 text=cleaned_fallback,

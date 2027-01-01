@@ -15,6 +15,27 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.voice.bilingual import is_incomplete_clause
+from app.voice.freefall.sources import resample as _freefall_resample
+from app.voice.freefall.utterance import heard_speech
+
+__all__ = [
+    "CANONICAL_CHANNELS",
+    "CANONICAL_SAMPLE_RATE",
+    "SAMPLE_WIDTH_BYTES",
+    "AdaptiveVAD",
+    "AudioFrame",
+    "AudioRingBuffer",
+    "PipelineEvent",
+    "PipelineEventKind",
+    "VADConfig",
+    "heard_speech",
+    "normalized_rms",
+    "pcm16_to_wav",
+    "read_wav_pcm16",
+    "resample_pcm16_mono",
+    "rms_dbfs",
+    "zero_crossing_rate",
+]
 
 CANONICAL_SAMPLE_RATE = 16_000
 CANONICAL_CHANNELS = 1
@@ -93,19 +114,7 @@ def resample_pcm16_mono(
     if src_rate == dst_rate or len(mono) < 2:
         return mono.tobytes()
 
-    dst_len = max(1, int(round(len(mono) * dst_rate / src_rate)))
-    ratio = (len(mono) - 1) / max(1, dst_len - 1)
-    out = array.array("h", [0] * dst_len)
-    for i in range(dst_len):
-        pos = i * ratio
-        idx = int(pos)
-        frac = pos - idx
-        if idx + 1 < len(mono):
-            val = mono[idx] * (1.0 - frac) + mono[idx + 1] * frac
-        else:
-            val = float(mono[-1])
-        out[i] = max(-32768, min(32767, int(round(val))))
-    return out.tobytes()
+    return _freefall_resample(mono.tobytes(), src_rate, dst_rate)
 
 
 def pcm16_to_wav(pcm16: bytes, sample_rate: int = CANONICAL_SAMPLE_RATE) -> bytes:

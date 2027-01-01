@@ -720,7 +720,12 @@ class SettingsView(QWidget):
             st = daemon.asr_engine.status()
             if st.get("whisper_available"):
                 model_name = Path(str(st.get("whisper_model") or "")).name
-                self.asr_status_lbl.setText(f"whisper.cpp Metal ({model_name}) + Apple Speech on-device")
+                if st.get("whisper_server_running"):
+                    self.asr_status_lbl.setText(
+                        f"whisper-server warm Metal ({model_name} @ 127.0.0.1) + Apple Speech"
+                    )
+                else:
+                    self.asr_status_lbl.setText(f"whisper.cpp Metal ({model_name}) + Apple Speech on-device")
             else:
                 self.asr_status_lbl.setText("Apple Speech on-device (install whisper-cpp for offline EN+ar-EG)")
 

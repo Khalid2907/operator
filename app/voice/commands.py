@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.voice.bilingual import normalize_bilingual_transcript, strip_diacritics_and_normalize
+from app.voice.freefall.utterance import is_stop as _freefall_is_stop
 
 ApprovalDecision = Literal["approve", "deny"]
 HandoffVoiceCommand = Literal["takeover", "resume", "cancel"]
@@ -196,6 +197,8 @@ def classify_interruption(text: str) -> InterruptionResult:
 
     norm = _normalize(raw)
     if not norm:
+        if _freefall_is_stop(raw):
+            return InterruptionResult("cancel", matched_phrase=raw.strip())
         return InterruptionResult("none")
 
     # Strip optional leading & trailing polite/wake wrappers ("Hey Rivo, stop", "Pause please")
@@ -220,6 +223,10 @@ def classify_interruption(text: str) -> InterruptionResult:
     # 2. Exact whole-utterance pause / hold
     if stripped_norm in _PURE_PAUSE_PHRASES:
         return InterruptionResult("pause", matched_phrase=stripped_norm)
+
+    # 2b. Freefall Unicode NFD multilingual whole-utterance stop check (FR/ES/DE/AR/ZH/JA/KO/HI/RU)
+    if _freefall_is_stop(raw):
+        return InterruptionResult("cancel", matched_phrase=stripped_norm or norm)
 
     # 3. Leading directive + remainder: distinguish pause-hold, correction/pivot, or normal command
     m = _CORRECTION_LEAD_RE.match(raw)

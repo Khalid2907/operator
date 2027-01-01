@@ -381,8 +381,106 @@ func ensurePermissionsAndRecognizer(locale: Locale, onDeviceOnly: Bool) -> (SFSp
     return (recognizer, useOnDevice)
 }
 
+// MARK: - Freefall-Derived Hardware Tap Format, Discrete-Mic PCMConverter & Audio Stall Watch
+// (Ported from references/freefall-main/app/Sources/FreefallClient/Audio.swift, MIT License)
+
+func preferredTapFormat(for inputNode: AVAudioInputNode) -> AVAudioFormat {
+    // Use hardware input format when valid (Freefall #1207 fix): after binding a saved mic,
+    // outputFormat(forBus: 0) can still carry the output device's rate (e.g. 44.1 kHz vs 48 kHz)
+    // causing installTap to throw a format mismatch crash.
+    let hw = inputNode.inputFormat(forBus: 0)
+    if hw.sampleRate > 0 && hw.channelCount > 0 {
+        return hw
+    }
+    return inputNode.outputFormat(forBus: 0)
+}
+
+final class FreefallPCM16Converter {
+    static let targetFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: 16_000,
+        channels: 1,
+        interleaved: true
+    )!
+    private let converter: AVAudioConverter
+
+    init?(from input: AVAudioFormat) {
+        guard let c = AVAudioConverter(from: input, to: Self.targetFormat) else { return nil }
+        // Discrete microphone layouts have no speaker positions for mono downmix; CoreAudio may
+        // output buffers of all zeros unless we explicitly map channel 0 (Freefall Audio.swift fix).
+        if input.channelCount > 1,
+           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+            c.channelMap = [0]
+        }
+        self.converter = c
+    }
+
+    func appendConverted(_ buffer: AVAudioPCMBuffer, into out: inout Data) -> Bool {
+        let ratio = Self.targetFormat.sampleRate / max(1.0, buffer.format.sampleRate)
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
+        guard let converted = AVAudioPCMBuffer(pcmFormat: Self.targetFormat, frameCapacity: capacity) else {
+            return false
+        }
+        var fed = false
+        var err: NSError?
+        converter.convert(to: converted, error: &err) { _, status in
+            if fed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard err == nil, converted.frameLength > 0, let ptr = converted.int16ChannelData?[0] else {
+            return false
+        }
+        out.append(UnsafeBufferPointer(start: ptr, count: Int(converted.frameLength)))
+        return true
+    }
+}
+
+struct MicrophoneAudioWatch {
+    let timeoutSeconds: TimeInterval
+    private var startedAt: Date? = nil
+    private var lastPCM: Date? = nil
+    private var warned = false
+
+    init(timeoutSeconds: TimeInterval = 2.5) {
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    mutating func start(now: Date = Date()) {
+        startedAt = now
+        lastPCM = nil
+        warned = false
+    }
+
+    mutating func stop() {
+        startedAt = nil
+        lastPCM = nil
+        warned = false
+    }
+
+    mutating func notePCM(now: Date = Date()) -> Bool {
+        guard startedAt != nil else { return false }
+        lastPCM = now
+        let recovered = warned
+        warned = false
+        return recovered
+    }
+
+    mutating func checkStall(now: Date = Date()) -> Bool {
+        guard let start = startedAt, !warned else { return false }
+        let ref = lastPCM ?? start
+        guard now.timeIntervalSince(ref) >= timeoutSeconds else { return false }
+        warned = true
+        return true
+    }
+}
+
 func validateHardwareInput(_ inputNode: AVAudioInputNode) {
-    let fmt = inputNode.outputFormat(forBus: 0)
+    let fmt = preferredTapFormat(for: inputNode)
     guard fmt.sampleRate > 0 && fmt.channelCount > 0 else {
         emit([
             "type": "error",
@@ -424,6 +522,7 @@ final class SpeechController {
     private var finishing = false
     private var finished = false
     private var pcm16Accumulator = Data()
+    private var pcmConverter: FreefallPCM16Converter? = nil
     private var rollingOverlapBuffers: [AVAudioPCMBuffer] = []
     private var timer: DispatchSourceTimer?
 
@@ -520,7 +619,9 @@ final class SpeechController {
         startRecognitionSession(replay: [])
         lock.unlock()
 
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+        let tapFmt = preferredTapFormat(for: inputNode)
+        self.pcmConverter = FreefallPCM16Converter(from: tapFmt)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { [weak self] buffer, _ in
             guard let self else { return }
             let mono = ensureMonoPCMBuffer(buffer)
             let rms = computeBufferRMS(mono)
@@ -546,7 +647,9 @@ final class SpeechController {
                 }
             }
             if self.saveDir != nil {
-                appendResampledPCM16Mono(mono, into: &self.pcm16Accumulator)
+                if self.pcmConverter?.appendConverted(buffer, into: &self.pcm16Accumulator) != true {
+                    appendResampledPCM16Mono(mono, into: &self.pcm16Accumulator)
+                }
             }
             let req = self.recognitionRequest
             let shouldEmit = now.timeIntervalSince(self.lastLevelEmit) >= 0.075
@@ -735,6 +838,9 @@ final class WakeController {
     private let maxPreRollBuffers = 24  // ~500 ms at 48 kHz / 1024 frames
     private var rollingOverlapBuffers: [AVAudioPCMBuffer] = []
     private var utterancePCM16 = Data()
+    private var pcmConverter: FreefallPCM16Converter? = nil
+    private var audioWatch = MicrophoneAudioWatch(timeoutSeconds: 3.0)
+    private var stallRecoveryCount = 0
 
     // Active recognition session state
     private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -847,13 +953,18 @@ final class WakeController {
         }
         bindMicIfRequested(micUID, to: inputNode)
         validateHardwareInput(inputNode)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
-            self?.handleAudioBuffer(ensureMonoPCMBuffer(buffer))
+        let tapFmt = preferredTapFormat(for: inputNode)
+        self.pcmConverter = FreefallPCM16Converter(from: tapFmt)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { [weak self] buffer, _ in
+            self?.handleAudioBuffer(buffer)
         }
         tapInstalled = true
         audioEngine.prepare()
         do {
             try audioEngine.start()
+            lock.lock()
+            audioWatch.start()
+            lock.unlock()
         } catch {
             inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -891,6 +1002,9 @@ final class WakeController {
         task?.cancel()
 
         if shouldPause {
+            lock.lock()
+            audioWatch.stop()
+            lock.unlock()
             audioEngine.stop()
             if tapInstalled {
                 audioEngine.inputNode.removeTap(onBus: 0)
@@ -938,15 +1052,26 @@ final class WakeController {
         return (req, sid)
     }
 
-    private func handleAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+    private func handleAudioBuffer(_ rawBuffer: AVAudioPCMBuffer) {
+        let buffer = ensureMonoPCMBuffer(rawBuffer)
         let rms = computeBufferRMS(buffer)
         let db = rmsToDBFS(rms)
         let now = Date()
 
         lock.lock()
+        let recoveredFromStall = audioWatch.notePCM(now: now)
+        if recoveredFromStall {
+            stallRecoveryCount = 0
+        }
         if paused || stopping || now < cooldownUntil {
             lock.unlock()
+            if recoveredFromStall { emit(["type": "mic_recovered"]) }
             return
+        }
+        if recoveredFromStall {
+            lock.unlock()
+            emit(["type": "mic_recovered"])
+            lock.lock()
         }
 
         // During TTS barge-in mode, elevate margin by +6 dB so speaker playback bleed rarely opens ASR
@@ -991,7 +1116,9 @@ final class WakeController {
                 }
             }
             if saveDir != nil && utterancePCM16.count < Int(maxCommandSeconds) * 32000 {
-                appendResampledPCM16Mono(buffer, into: &utterancePCM16)
+                if pcmConverter?.appendConverted(rawBuffer, into: &utterancePCM16) != true {
+                    appendResampledPCM16Mono(buffer, into: &utterancePCM16)
+                }
             }
             lock.unlock()
 
@@ -1046,7 +1173,9 @@ final class WakeController {
         preRoll.removeAll()
         if saveDir != nil {
             for b in replay { appendResampledPCM16Mono(b, into: &utterancePCM16) }
-            appendResampledPCM16Mono(buffer, into: &utterancePCM16)
+            if pcmConverter?.appendConverted(rawBuffer, into: &utterancePCM16) != true {
+                appendResampledPCM16Mono(buffer, into: &utterancePCM16)
+            }
         }
         let (req, sid) = spinRecognitionLocked(replay: replay, currentBuffer: buffer)
         lock.unlock()
@@ -1172,7 +1301,30 @@ final class WakeController {
         var toCancel: (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) = (nil, nil)
 
         lock.lock()
-        if paused || stopping || activeRequest == nil {
+        if paused || stopping {
+            lock.unlock()
+            return
+        }
+        // Freefall MicrophoneAudioWatch: detect silent CoreAudio stalls & recover automatically!
+        if audioWatch.checkStall(now: now) {
+            stallRecoveryCount += 1
+            let count = stallRecoveryCount
+            let (oldReq, oldTask) = detachSessionLocked()
+            lock.unlock()
+            oldReq?.endAudio()
+            oldTask?.cancel()
+            emit(["type": "mic_stalled", "attempt": count, "message": "Microphone audio stalled — restarting capture"])
+            if count <= 3 {
+                audioEngine.stop()
+                if tapInstalled {
+                    audioEngine.inputNode.removeTap(onBus: 0)
+                    tapInstalled = false
+                }
+                startAudioEngine()
+            }
+            return
+        }
+        if activeRequest == nil {
             lock.unlock()
             return
         }
@@ -1324,12 +1476,16 @@ func runRecordClip(outPath: String, seconds: Double, micUID: String?) {
     bindMicIfRequested(micUID, to: input)
     validateHardwareInput(input)
 
+    let tapFmt = preferredTapFormat(for: input)
+    let conv = FreefallPCM16Converter(from: tapFmt)
     let lock = NSLock()
     var pcm = Data()
-    input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+    input.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { buffer, _ in
         let mono = ensureMonoPCMBuffer(buffer)
         lock.lock()
-        appendResampledPCM16Mono(mono, into: &pcm)
+        if conv?.appendConverted(buffer, into: &pcm) != true {
+            appendResampledPCM16Mono(mono, into: &pcm)
+        }
         lock.unlock()
     }
     engine.prepare()

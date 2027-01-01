@@ -1364,8 +1364,12 @@ class RivoMainWindow(QMainWindow):
     def _on_wake_state_changed(self, state: str) -> None:
         self._wake_state = state
         self._sync_wake_indicators()
-        if state == "live" and (self._worker is None or not self._worker.isRunning()) and not self.speaker.is_speaking:
+        if state == "mic_stalled":
+            self._set_voice_visual_state("error", "Microphone audio stalled — restarting capture automatically…")
+        elif state == "live" and (self._worker is None or not self._worker.isRunning()) and not self.speaker.is_speaking:
             self._set_voice_visual_state("listening", "Always-on mic live — speak anytime")
+        elif state == "listening" and (self._worker is None or not self._worker.isRunning()) and not self.speaker.is_speaking:
+            self._set_voice_visual_state("listening", 'Wake listening active — say "Hey Rivo"')
 
     def _on_wake_error(self, message: str) -> None:
         self._wake_state = "error"
