@@ -402,6 +402,49 @@ class SettingsView(QWidget):
         self.rate_spin.setValue(int(self._prefs.get("rate_wpm", 195)))
         self.rate_spin.setSuffix(" wpm")
 
+        # Voice Personality controls (persisted in VoicePersonalityStore)
+        rt = self._get_runtime()
+        vc = rt.get("voice_coordinator") if rt else None
+        cur_p = vc.personality if vc is not None else None
+
+        self.voice_tone_combo = QComboBox()
+        for val, lbl in (
+            ("calm", "Calm (default)"),
+            ("professional", "Professional"),
+            ("friendly", "Friendly"),
+            ("concise", "Concise"),
+            ("direct", "Direct"),
+        ):
+            self.voice_tone_combo.addItem(lbl, val)
+        cur_tone = str(self._prefs.get("voice_tone") or (cur_p.tone if cur_p else "calm"))
+        idx_t = self.voice_tone_combo.findData(cur_tone)
+        if idx_t >= 0:
+            self.voice_tone_combo.setCurrentIndex(idx_t)
+
+        self.voice_verbosity_combo = QComboBox()
+        for val, lbl in (
+            ("minimal", "Minimal (1 sentence)"),
+            ("balanced", "Balanced (concise summary)"),
+            ("detailed", "Detailed"),
+        ):
+            self.voice_verbosity_combo.addItem(lbl, val)
+        cur_verb = str(self._prefs.get("voice_verbosity") or (cur_p.verbosity if cur_p else "balanced"))
+        idx_v = self.voice_verbosity_combo.findData(cur_verb)
+        if idx_v >= 0:
+            self.voice_verbosity_combo.setCurrentIndex(idx_v)
+
+        self.voice_progress_combo = QComboBox()
+        for val, lbl in (
+            ("milestones", "Milestones Only (never mouse clicks)"),
+            ("summary_only", "Final Summary & Approvals Only"),
+            ("silent", "Silent Progress"),
+        ):
+            self.voice_progress_combo.addItem(lbl, val)
+        cur_prog = str(self._prefs.get("voice_progress_style") or (cur_p.progress_style if cur_p else "milestones"))
+        idx_p = self.voice_progress_combo.findData(cur_prog)
+        if idx_p >= 0:
+            self.voice_progress_combo.setCurrentIndex(idx_p)
+
         form.addRow("Microphone:", mic_row)
         form.addRow("Interaction Mode:", self.interaction_mode_combo)
         form.addRow("Language Profile:", self.language_mode_combo)
@@ -421,6 +464,9 @@ class SettingsView(QWidget):
         form.addRow("Streaming Locale:", self.locale_combo)
         form.addRow("TTS Voice:", self.voice_combo)
         form.addRow("Speaking Speed:", self.rate_spin)
+        form.addRow("Voice Tone:", self.voice_tone_combo)
+        form.addRow("Spoken Verbosity:", self.voice_verbosity_combo)
+        form.addRow("Progress Narration:", self.voice_progress_combo)
         cl.addLayout(form)
         lay.addWidget(card)
 
@@ -696,6 +742,9 @@ class SettingsView(QWidget):
                 "locale": self.locale_combo.currentText().strip() or "en-US",
                 "voice": self.voice_combo.currentText(),
                 "rate_wpm": self.rate_spin.value(),
+                "voice_tone": str(self.voice_tone_combo.currentData() or "calm"),
+                "voice_verbosity": str(self.voice_verbosity_combo.currentData() or "balanced"),
+                "voice_progress_style": str(self.voice_progress_combo.currentData() or "milestones"),
                 "autonomy_mode": self.autonomy_combo.currentText().lower(),
             }
         )

@@ -44,6 +44,7 @@ from app.ui.components import (
 )
 from app.ui.computer_view import ComputerActivityView
 from app.ui.files_view import FilesWorkspaceView
+from app.ui.integrations_view import IntegrationsView
 from app.ui.screen_overlay import ScreenOverlayHUD
 from app.ui.settings_view import SettingsView
 from app.ui.sidebar import CollapsibleSidebar
@@ -549,6 +550,9 @@ class RivoMainWindow(QMainWindow):
 
         self.computer_view = ComputerActivityView(self._get_runtime)
         self.computer_view.grant_permissions_requested.connect(self._on_grant_screen_permissions)
+        self.computer_view.take_control_requested.connect(self._on_takeover_requested)
+        self.computer_view.resume_control_requested.connect(self._on_resume_requested)
+        self.computer_view.stop_control_requested.connect(self._on_cancel_task_requested)
         self.pages.addWidget(self.computer_view)
 
         self.files_view = FilesWorkspaceView(self._get_runtime)
@@ -560,6 +564,10 @@ class RivoMainWindow(QMainWindow):
         self.settings_view.autonomy_mode_changed.connect(self._on_approval_mode_changed)
         self.settings_view.grant_permissions_requested.connect(self._on_grant_screen_permissions)
         self.pages.addWidget(self.settings_view)
+
+        self.integrations_view = IntegrationsView(self._get_runtime)
+        self.integrations_view.status_message.connect(lambda m: self.status_label.setText(m))
+        self.pages.addWidget(self.integrations_view)
 
         pw_lay.addWidget(self.pages)
         main_lay.addWidget(page_wrap, stretch=1)
@@ -596,6 +604,7 @@ class RivoMainWindow(QMainWindow):
         self.approval_banner = InlineApprovalBanner()
         self.approval_banner.decided.connect(self._resolve_approval)
         self.approval_banner.always_allow.connect(self._on_always_allow_clicked)
+        self.approval_banner.revision_requested.connect(self._on_approval_revision_requested)
         cl.addWidget(self.approval_banner)
 
         # Scrollable Editorial Conversation Area
@@ -747,7 +756,15 @@ class RivoMainWindow(QMainWindow):
 
     def _navigate_to(self, nav_index: int) -> None:
         self.sidebar.set_active_nav(nav_index)
-        titles = ("Workspace", "Tasks & Workflows", "Computer Activity", "Files & Organization", "Memory & Personal Voice", "Settings")
+        titles = (
+            "Workspace",
+            "Tasks & Workflows",
+            "Computer Activity",
+            "Files & Organization",
+            "Memory & Personal Voice",
+            "Settings",
+            "Integrations",
+        )
         if 0 <= nav_index < len(titles):
             self.page_title_lbl.setText(titles[nav_index])
 
@@ -769,6 +786,9 @@ class RivoMainWindow(QMainWindow):
         elif nav_index == 5:
             self.pages.setCurrentIndex(4)
             self.settings_view.open_section(0)
+        elif nav_index == 6:
+            self.pages.setCurrentIndex(5)
+            self.integrations_view.refresh()
 
     def _open_voice_settings(self) -> None:
         self._navigate_to(5)
@@ -1186,12 +1206,33 @@ class RivoMainWindow(QMainWindow):
         if digest:
             summary = f"{summary}\nApproval ID: {digest}" + (f" · {reason}" if reason else "")
         allow_trust = "capability:" not in reason
-        self.approval_banner.show_request(tool_name, summary, allow_trust=allow_trust)
+        if preview or digest:
+            self.approval_banner.show_structured_request(
+                tool_name,
+                preview=preview,
+                digest=digest,
+                reason=reason,
+                summary_text=summary,
+                allow_trust=allow_trust,
+            )
+        else:
+            self.approval_banner.show_request(tool_name, summary, allow_trust=allow_trust)
         self.activity_panel.set_status("waiting_approval", "Waiting Approval")
         self.tasks_view.set_active_task_state(status="waiting_approval", step_text=f"Waiting approval: {tool_name}")
         self._set_voice_visual_state("approval", f"Allow {tool_name}?")
         if self.speaker.enabled:
             self.speaker.speak(f"Approval required for {tool_name.replace('_', ' ')}. Say approve or deny, or click the banner.")
+
+    def _on_approval_revision_requested(self, revision_note: str) -> None:
+        """Invalidate the pending send approval and redirect the agent with the user's revision."""
+        if not revision_note.strip():
+            return
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.inject_redirect(
+                f"Do not send yet — revise the draft first according to user feedback: {revision_note.strip()}"
+            )
+        self._resolve_approval(False)
 
     def _on_always_allow_clicked(self) -> None:
         if self._pending_tool_name:
@@ -1847,6 +1888,24 @@ class RivoMainWindow(QMainWindow):
             arabic_voice=str(cfg.get("arabic_voice") or "Majed"),
             rate_wpm=int(cfg.get("rate_wpm", 195)),
         )
+        vc = self._rt.get("voice_coordinator")
+        if vc is not None:
+            from app.voice.personality import VoicePersonality
+
+            vc.update_personality(
+                VoicePersonality.from_dict(
+                    {
+                        "tone": cfg.get("voice_tone", "calm"),
+                        "verbosity": cfg.get("voice_verbosity", "balanced"),
+                        "progress_style": cfg.get("voice_progress_style", "milestones"),
+                        "speaking_rate_wpm": int(cfg.get("rate_wpm", 195)),
+                        "language_mode": self._language_mode if self._language_mode in {"bilingual", "en", "ar"} else "bilingual",
+                        "english_voice": str(cfg.get("voice") or "Samantha"),
+                        "arabic_voice": str(cfg.get("arabic_voice") or "Majed"),
+                        "speak_replies": bool(cfg.get("speak_replies", False)),
+                    }
+                )
+            )
         self.voice_bar.set_muted(not self.speaker.enabled)
         self.hud.set_muted(not self.speaker.enabled)
 

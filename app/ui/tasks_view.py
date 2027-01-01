@@ -108,6 +108,8 @@ class TasksView(QWidget):
             ("all", "All"),
             ("running", "Running"),
             ("completed", "Completed"),
+            ("partial", "Partial"),
+            ("blocked", "Blocked"),
             ("failed", "Failed"),
             ("cancelled", "Cancelled"),
             ("interrupted", "Interrupted"),
@@ -238,6 +240,7 @@ class TasksView(QWidget):
         if id_item is None:
             return
         task_id = int(id_item.text())
+        steps = store.get_task_steps(task_id)
         events = store.get_task_events(task_id)
         ok_n = sum(1 for e in events if e["ok"])
         err_n = sum(1 for e in events if not e["ok"])
@@ -245,13 +248,32 @@ class TasksView(QWidget):
             f"Task #{task_id}  ·  {len(events)} tool calls  ({ok_n} ok, {err_n} errors)",
             "=" * 64,
         ]
+        if steps:
+            lines.append("PLAN GRAPH & STEP EVIDENCE:")
+            for s in steps:
+                deps = f" (deps={','.join(s['dependencies'])})" if s.get("dependencies") else ""
+                ev_txt = f" — {s['evidence']}" if s.get("evidence") else ""
+                lines.append(
+                    f"  {s['step_id']} [{s['status']}] {s['objective']}{deps} (attempts={s['attempts']}){ev_txt}"
+                )
+            lines.append("-" * 64)
         if not events:
             lines.append("No tool calls recorded for this task (direct response or fast-path).")
         for ev in events:
-            st = "OK" if ev["ok"] else "ERROR"
+            rec = ev.get("receipt") or {}
+            if not ev["ok"]:
+                st = "BLOCKED" if ev["decision"] in {"user_denied", "policy_blocked"} else "ERROR"
+            elif rec.get("verification_required") and not rec.get("verified"):
+                st = "UNVERIFIED"
+            elif rec.get("verified"):
+                st = "VERIFIED"
+            else:
+                st = "OK"
             lines.append(
                 f"Step {ev['step_number']} [{st}] {ev['tool_name']} ({ev['duration_ms']}ms • {ev['decision']})"
             )
+            if rec.get("evidence"):
+                lines.append(f"  evidence: {rec['evidence']}")
             lines.append(f"  args:   {ev['arguments_json']}")
             res_preview = str(ev["result_json"])
             if len(res_preview) > 360:

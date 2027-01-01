@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QTextBrowser,
@@ -46,6 +47,11 @@ class StatusBadge(QLabel):
         "cancelled": ("rgba(100,116,139,0.15)", "#64748B", "rgba(100,116,139,0.32)"),
         "interrupted": ("rgba(217,119,6,0.15)", "#D97706", "rgba(217,119,6,0.35)"),
         "max_steps": ("rgba(217,119,6,0.15)", "#D97706", "rgba(217,119,6,0.35)"),
+        "partial": ("rgba(217,119,6,0.16)", "#D97706", "rgba(217,119,6,0.40)"),
+        "blocked": ("rgba(225,29,72,0.15)", "#F43F5E", "rgba(225,29,72,0.38)"),
+        "unverified": ("rgba(217,119,6,0.16)", "#D97706", "rgba(217,119,6,0.40)"),
+        "budget_exceeded": ("rgba(217,119,6,0.16)", "#D97706", "rgba(217,119,6,0.40)"),
+        "not_configured": ("rgba(100,116,139,0.16)", "#64748B", "rgba(100,116,139,0.34)"),
     }
 
     def __init__(self, status: str = "pending", label: str | None = None, parent: QWidget | None = None) -> None:
@@ -213,15 +219,22 @@ class VoiceActivityBar(QFrame):
 
 
 class InlineApprovalBanner(QFrame):
-    """Non-disruptive inline approval card rendered directly in the workspace when authorization is needed."""
+    """Non-disruptive inline approval card rendered directly in the workspace when authorization is needed.
+
+    Displays structured previews (recipients, subject, body, attachments, risk rationale,
+    approval digest) and supports explicit revision requests that invalidate stale digests.
+    """
 
     decided = Signal(bool)
     always_allow = Signal()
+    revision_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("approvalBanner")
         self.setVisible(False)
+        self.current_digest: str = ""
+        self.current_preview: dict[str, Any] = {}
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
@@ -231,10 +244,23 @@ class InlineApprovalBanner(QFrame):
         self.badge = StatusBadge("waiting_approval", "Approval Required")
         self.title_lbl = QLabel("Authorization required")
         self.title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        self.digest_lbl = QLabel("")
+        self.digest_lbl.setVisible(False)
+        self.digest_lbl.setStyleSheet(
+            f"font-family: {RivoTokens.FONT_MONO}; font-size: 10.5px; color: {RivoTokens.TEXT_MUTED};"
+        )
         hdr.addWidget(self.badge)
         hdr.addWidget(self.title_lbl)
         hdr.addStretch()
+        hdr.addWidget(self.digest_lbl)
         lay.addLayout(hdr)
+
+        self.structured_lbl = QLabel("")
+        self.structured_lbl.setWordWrap(True)
+        self.structured_lbl.setVisible(False)
+        self.structured_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.structured_lbl.setStyleSheet("font-size: 12.5px;")
+        lay.addWidget(self.structured_lbl)
 
         self.details_lbl = QLabel("")
         self.details_lbl.setWordWrap(True)
@@ -243,6 +269,24 @@ class InlineApprovalBanner(QFrame):
             f"font-family: {RivoTokens.FONT_MONO}; font-size: 11.5px; color: {RivoTokens.TEXT_SECONDARY};"
         )
         lay.addWidget(self.details_lbl)
+
+        self.digest_notice_lbl = QLabel("Any edit or revision invalidates this approval digest and requires fresh confirmation.")
+        self.digest_notice_lbl.setVisible(False)
+        self.digest_notice_lbl.setStyleSheet(f"font-size: 11px; color: {RivoTokens.TEXT_MUTED};")
+        lay.addWidget(self.digest_notice_lbl)
+
+        # Inline revision box (for draft/email previews)
+        rev_row = QHBoxLayout()
+        self.revision_input = QLineEdit()
+        self.revision_input.setPlaceholderText("Ask for a change before sending (e.g. 'make it shorter', 'mention tomorrow')…")
+        self.revision_input.setVisible(False)
+        self.revision_btn = QPushButton("Request Revision")
+        self.revision_btn.setObjectName("secondaryBtn")
+        self.revision_btn.setVisible(False)
+        self.revision_btn.clicked.connect(self._on_revision_clicked)
+        rev_row.addWidget(self.revision_input, stretch=1)
+        rev_row.addWidget(self.revision_btn)
+        lay.addLayout(rev_row)
 
         btns = QHBoxLayout()
         self.approve_btn = QPushButton("Approve Once")
@@ -262,15 +306,100 @@ class InlineApprovalBanner(QFrame):
         btns.addStretch()
         lay.addLayout(btns)
 
+    def _on_revision_clicked(self) -> None:
+        note = self.revision_input.text().strip()
+        if not note:
+            return
+        self.revision_input.clear()
+        self.revision_requested.emit(note)
+
     def show_request(self, tool_name: str, summary_text: str, *, allow_trust: bool = True) -> None:
+        self.current_digest = ""
+        self.current_preview = {}
         self.title_lbl.setText(f"Allow '{tool_name}'?")
+        self.structured_lbl.setVisible(False)
+        self.digest_lbl.setVisible(False)
+        self.digest_notice_lbl.setVisible(False)
+        self.revision_input.setVisible(False)
+        self.revision_btn.setVisible(False)
         self.details_lbl.setText(summary_text[:2400])
         self.always_btn.setVisible(allow_trust)
         self.setVisible(True)
 
+    def show_structured_request(
+        self,
+        tool_name: str,
+        *,
+        preview: dict[str, Any] | None = None,
+        digest: str = "",
+        reason: str = "",
+        summary_text: str = "",
+        allow_trust: bool = True,
+    ) -> None:
+        prev = dict(preview or {})
+        self.current_digest = digest
+        self.current_preview = prev
+        is_email = tool_name in {"gmail_send_draft", "gmail_send_email"} or prev.get("action") == "send email"
+        self.title_lbl.setText("Review & Approve Email Send" if is_email else f"Allow '{tool_name}'?")
+        if digest:
+            self.digest_lbl.setText(f"Digest: {digest}")
+            self.digest_lbl.setVisible(True)
+            self.digest_notice_lbl.setVisible(True)
+        else:
+            self.digest_lbl.setVisible(False)
+            self.digest_notice_lbl.setVisible(False)
+
+        if is_email and prev:
+            lines: list[str] = []
+            if prev.get("account_email"):
+                lines.append(f"From Account: {prev['account_email']}")
+            if prev.get("to"):
+                lines.append(f"To: {prev['to']}")
+            if prev.get("cc"):
+                lines.append(f"Cc: {prev['cc']}")
+            if prev.get("bcc"):
+                lines.append(f"Bcc: {prev['bcc']}")
+            if prev.get("subject"):
+                lines.append(f"Subject: {prev['subject']}")
+            atts = prev.get("attachments") or []
+            if atts:
+                names = ", ".join(str(a.get("filename", a)) if isinstance(a, dict) else str(a) for a in atts)
+                lines.append(f"Attachments: {names}")
+            if prev.get("thread_id"):
+                lines.append(f"Thread: {prev['thread_id']} · Draft: {prev.get('draft_id', '')}")
+            if reason:
+                lines.append(f"Policy: {reason}")
+            self.structured_lbl.setText("\n".join(lines))
+            self.structured_lbl.setVisible(True)
+            body_text = str(prev.get("body") or summary_text or "")
+            self.details_lbl.setText(body_text[:2400])
+            self.approve_btn.setText("Approve && Send")
+            self.revision_input.setVisible(True)
+            self.revision_btn.setVisible(True)
+        else:
+            self.approve_btn.setText("Approve Once")
+            self.revision_input.setVisible(False)
+            self.revision_btn.setVisible(False)
+            if prev:
+                hdr_lines = [f"{k}: {v}" for k, v in prev.items() if k != "body"]
+                if reason:
+                    hdr_lines.append(f"Policy: {reason}")
+                self.structured_lbl.setText("\n".join(hdr_lines[:10]))
+                self.structured_lbl.setVisible(True)
+            else:
+                self.structured_lbl.setVisible(False)
+            self.details_lbl.setText((summary_text or "")[:2400])
+
+        self.always_btn.setVisible(allow_trust and not is_email)
+        self.setVisible(True)
+
     def clear_request(self) -> None:
+        self.current_digest = ""
+        self.current_preview = {}
         self.setVisible(False)
+        self.structured_lbl.clear()
         self.details_lbl.clear()
+        self.revision_input.clear()
 
 
 class _AutoHeightBrowser(QTextBrowser):

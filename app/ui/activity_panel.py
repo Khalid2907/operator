@@ -165,14 +165,25 @@ class ActivityPanel(QFrame):
         self._clear_layout(self.plan_steps_lay)
         for s in steps:
             st = str(s.get("status", "pending"))
-            icon = {"verified": "●", "completed": "●", "failed": "✕", "in_progress": "▶"}.get(st, "○")
+            icon = {
+                "verified": "●",
+                "completed": "◐",
+                "failed": "✕",
+                "blocked": "⊘",
+                "in_progress": "▶",
+                "ready": "◌",
+            }.get(st, "○")
             col = {
                 "verified": RivoTokens.SIGNAL_MINT_BRIGHT,
-                "completed": RivoTokens.SIGNAL_MINT_BRIGHT,
+                "completed": RivoTokens.FLOW_CYAN_LIGHT,
                 "failed": RivoTokens.SIGNAL_ROSE_LIGHT,
+                "blocked": RivoTokens.SIGNAL_AMBER_LIGHT if hasattr(RivoTokens, "SIGNAL_AMBER_LIGHT") else "#F59E0B",
                 "in_progress": RivoTokens.FLOW_CYAN_LIGHT,
+                "ready": RivoTokens.TEXT_SECONDARY,
             }.get(st, RivoTokens.TEXT_MUTED)
-            lbl = QLabel(f"<span style='color:{col}; font-weight:700;'>{icon}</span> {s.get('action', '')}")
+            ev = str(s.get("evidence") or "").strip()
+            ev_part = f"<br><span style='color:{RivoTokens.TEXT_MUTED}; font-size:10.5px;'>{ev[:110]}</span>" if ev else ""
+            lbl = QLabel(f"<span style='color:{col}; font-weight:700;'>{icon}</span> [{st}] {s.get('action', '')}{ev_part}")
             lbl.setWordWrap(True)
             lbl.setStyleSheet("font-size: 12px;")
             self.plan_steps_lay.addWidget(lbl)
@@ -221,26 +232,38 @@ class ActivityPanel(QFrame):
     def update_tool_result(self, tool: str, outcome: dict[str, Any]) -> None:
         ok = bool(outcome.get("ok"))
         verified = bool(outcome.get("verified"))
+        ver_req = bool(outcome.get("verification_required"))
         ms = int(outcome.get("duration_ms", 0))
         decision = str(outcome.get("decision") or "")
+        evidence = str(outcome.get("evidence") or "")
 
-        # Update the latest matching tool card in-place
+        # Update the latest matching tool card in-place — NEVER show green verified for unverified side effects!
         for i in range(self.feed_container.count() - 1, -1, -1):
             item = self.feed_container.itemAt(i)
             w = item.widget() if item is not None else None
             if w is not None and w.property("toolName") == tool:
                 badge: StatusBadge = w.property("badgeRef")
                 res_lbl: QLabel = w.property("resLblRef")
-                if ok:
-                    badge.set_status("verified" if verified else "completed", f"{'Verified' if verified else 'OK'} · {ms}ms")
+                if not ok:
+                    st_key = "blocked" if decision in {"user_denied", "policy_blocked"} else "failed"
+                    badge.set_status(st_key, f"{'Blocked' if st_key == 'blocked' else 'Error'} · {ms}ms")
+                elif ver_req and not verified:
+                    badge.set_status("unverified", f"Unverified · {ms}ms")
+                elif verified:
+                    badge.set_status("verified", f"Verified · {ms}ms")
                 else:
-                    badge.set_status("failed", f"Error · {ms}ms")
+                    badge.set_status("completed", f"OK · {ms}ms")
                 payload = outcome.get("result") if ok else outcome.get("error")
                 preview = json.dumps(payload, ensure_ascii=False, default=str) if isinstance(payload, (dict, list)) else str(payload)
                 if len(preview) > 220:
                     preview = preview[:217] + "…"
+                prefix_parts = []
                 if decision:
-                    preview = f"[{decision}] {preview}"
+                    prefix_parts.append(f"[{decision}]")
+                if evidence:
+                    prefix_parts.append(f"evidence: {evidence[:120]}")
+                if prefix_parts:
+                    preview = f"{' · '.join(prefix_parts)}\n{preview}"
                 res_lbl.setText(preview)
                 res_lbl.setVisible(True)
                 return
@@ -265,11 +288,19 @@ class ActivityPanel(QFrame):
     def set_verification(self, event: dict[str, Any]) -> None:
         self.ver_card.setVisible(True)
         ver_n = int(event.get("verified_actions", 0))
+        unver_n = int(event.get("unverified_actions", 0))
         fail_n = int(event.get("failed_actions", 0))
+        blk_n = int(event.get("blocked_actions", 0))
         rec_n = int(event.get("recovery_attempts", 0))
-        self.ver_lbl.setText(
-            f"Verified actions: {ver_n}   ·   Failed: {fail_n}   ·   Recoveries: {rec_n}"
+        status = str(event.get("status") or ("completed" if event.get("all_verified") else "partial"))
+        warn = str(event.get("warning") or "").strip()
+        line = (
+            f"Status: {status} · Verified: {ver_n} · Unverified: {unver_n} · "
+            f"Failed: {fail_n} · Blocked: {blk_n} · Recoveries: {rec_n}"
         )
+        if warn:
+            line += f"\nWarning: {warn}"
+        self.ver_lbl.setText(line)
 
     def set_metrics(self, event: dict[str, Any]) -> None:
         self.ver_card.setVisible(True)

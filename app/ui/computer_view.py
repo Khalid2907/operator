@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.computer.compatibility import get_compatibility_registry
 from app.ui.components import StatusBadge
 from app.ui.theme import RivoTokens
 
@@ -29,6 +30,9 @@ class ComputerActivityView(QWidget):
     """Live visualization of Rivo's actual computer-use state (never fabricated)."""
 
     grant_permissions_requested = Signal()
+    take_control_requested = Signal()
+    resume_control_requested = Signal()
+    stop_control_requested = Signal()
 
     def __init__(self, get_runtime: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -57,8 +61,23 @@ class ComputerActivityView(QWidget):
         self.capture_btn = QPushButton("Capture Real Screen")
         self.capture_btn.clicked.connect(self._on_capture_screen)
 
+        self.take_control_btn = QPushButton("Pause / Take Control")
+        self.take_control_btn.setObjectName("secondaryBtn")
+        self.take_control_btn.clicked.connect(self.take_control_requested.emit)
+
+        self.resume_control_btn = QPushButton("Resume")
+        self.resume_control_btn.setObjectName("secondaryBtn")
+        self.resume_control_btn.clicked.connect(self.resume_control_requested.emit)
+
+        self.stop_control_btn = QPushButton("Stop")
+        self.stop_control_btn.setObjectName("dangerBtn")
+        self.stop_control_btn.clicked.connect(self.stop_control_requested.emit)
+
         hdr.addLayout(tcol)
         hdr.addStretch()
+        hdr.addWidget(self.take_control_btn)
+        hdr.addWidget(self.resume_control_btn)
+        hdr.addWidget(self.stop_control_btn)
         hdr.addWidget(self.refresh_btn)
         hdr.addWidget(self.capture_btn)
         root.addLayout(hdr)
@@ -179,11 +198,16 @@ class ComputerActivityView(QWidget):
                 front = perception.get_active_window()
                 behind = front.get("target_app_behind_rivo")
                 if front.get("is_rivo_self") and isinstance(behind, dict) and behind.get("app"):
-                    self.active_app_val.setText(f"{behind['app']} (behind Rivo)")
+                    app_nm = str(behind["app"])
+                    prof = get_compatibility_registry().get(app_nm)
+                    self.active_app_val.setText(f"{app_nm} (behind Rivo · {prof.category})")
                     self.active_win_val.setText(str(behind.get("title") or "—"))
                 else:
                     app = front.get("app") or {}
-                    self.active_app_val.setText(str(app.get("name") or "—"))
+                    app_nm = str(app.get("name") or "—")
+                    prof = get_compatibility_registry().get(app_nm) if app_nm != "—" else None
+                    tag = f" ({prof.category})" if prof is not None else ""
+                    self.active_app_val.setText(f"{app_nm}{tag}")
                     self.active_win_val.setText(str(front.get("window_title") or "—"))
             except Exception:
                 pass

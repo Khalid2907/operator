@@ -49,6 +49,7 @@ class CollapsibleSidebar(QFrame):
         ("Files", "files", "Browse, preview & organize Downloads and workspace"),
         ("Memory", "memory", "Personal memory & Personal Voice Engine"),
         ("Settings", "settings", "General, AI models, voice, autonomy & permissions"),
+        ("Integrations", "settings", "Connected accounts (Gmail, Google Calendar) & OAuth scopes"),
     )
 
     def __init__(self, parent: QWidget | None = None, *, theme: str = "dark") -> None:
