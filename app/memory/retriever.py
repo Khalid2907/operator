@@ -516,7 +516,7 @@ class MemoryRetriever:
         ]
         for hit in hits:
             rec = hit.record
-            flags = [rec.verification_state, rec.classification]
+            flags: list[str] = [rec.verification_state, rec.classification]
             if rec.status == "needs_confirmation":
                 flags.append("NEEDS_CONFIRMATION")
             if rec.expiration_or_review_date:

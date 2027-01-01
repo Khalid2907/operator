@@ -290,7 +290,7 @@ class Orchestrator:
             if token_budget is not None
             else (int(env_budget) if env_budget else 0)
         )
-        self.max_tool_retries = max(1, int(max_tool_retries))
+        self.max_tool_retries = max(1, max_tool_retries)
         self.last_run_metrics: dict[str, Any] = {}
         self.last_trace: TraceRecorder | None = None
         self.last_task_graph: TaskGraph | None = None
@@ -693,10 +693,10 @@ class Orchestrator:
         replanned = False
         in_recovery = False
         recovery_attempts = 0
-        verified_actions = 0
-        failed_actions = 0
-        blocked_actions = 0
-        unverified_actions = 0
+        verified_actions: int = 0
+        failed_actions: int = 0
+        blocked_actions: int = 0
+        unverified_actions: int = 0
         unverified_tools: list[str] = []
         last_error_text = ""
         completed_summaries: list[str] = []

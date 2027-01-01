@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.computer.handoff import HandoffController, HandoffState
+from app.computer.navigation_mode import NavigationMode
 from app.main import build_runtime
 from app.security.permissions import ApprovalMode, PermissionChecker
 from app.ui.activity_panel import ActivityPanel
@@ -301,9 +302,14 @@ class RivoMainWindow(QMainWindow):
         self._reduced_motion: bool = bool(prefs.get("reduced_motion", False))
         self._notifications_enabled: bool = bool(prefs.get("notifications_enabled", True))
         self._run_in_background: bool = bool(prefs.get("run_in_background", True))
-        self._voice_interaction_mode: VoiceInteractionMode = str(
-            prefs.get("voice_interaction_mode", "wake_session")
-        )  # type: ignore[assignment]
+        _imode_map: dict[str, VoiceInteractionMode] = {
+            "wake_session": "wake_session",
+            "always_on_addressed": "always_on_addressed",
+            "push_to_talk": "push_to_talk",
+        }
+        self._voice_interaction_mode: VoiceInteractionMode = _imode_map.get(
+            str(prefs.get("voice_interaction_mode", "wake_session")), "wake_session"
+        )
         self._language_mode: LanguageMode = str(prefs.get("language_mode", "bilingual"))  # type: ignore[assignment]
         self._wake_sensitivity: WakeSensitivity = str(prefs.get("wake_sensitivity", "balanced"))  # type: ignore[assignment]
         self._wake_word: str = str(prefs.get("wake_word", "Rivo"))
@@ -507,7 +513,7 @@ class RivoMainWindow(QMainWindow):
         self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_btn.setToolTip("Navigation mode: Dry-run / Background / Drive / Guide (click to cycle)")
         self.mode_btn.clicked.connect(self._cycle_navigation_mode)
-        self._mode_order = ("background", "drive", "guide", "dry-run")
+        self._mode_order: tuple[NavigationMode, ...] = ("background", "drive", "guide", "dry-run")
 
         self.perms_btn = QPushButton("Permissions")
         self.perms_btn.setObjectName("ghostBtn")
@@ -747,7 +753,7 @@ class RivoMainWindow(QMainWindow):
     # --- Theme, Motion & Navigation ---
 
     def _set_talk_btn_listening(self, listening: bool) -> None:
-        self._talk_listening = bool(listening)
+        self._talk_listening = listening
         p = get_palette(self._theme_mode)
         self.talk_btn.setProperty("listening", self._talk_listening)
         self.talk_btn.setIcon(
@@ -770,7 +776,7 @@ class RivoMainWindow(QMainWindow):
         self.activity_toggle_btn.style().polish(self.activity_toggle_btn)
 
     def _apply_theme(self, mode: str) -> None:
-        self._theme_mode = "light" if str(mode).lower() == "light" else "dark"
+        self._theme_mode = "light" if mode.lower() == "light" else "dark"
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.setStyleSheet(build_stylesheet(self._theme_mode))
@@ -792,7 +798,7 @@ class RivoMainWindow(QMainWindow):
         self._refresh_screen_permission_badge()
 
     def _apply_reduced_motion(self, enabled: bool) -> None:
-        self._reduced_motion = bool(enabled)
+        self._reduced_motion = enabled
         self.sidebar.set_reduced_motion(enabled)
         self.voice_bar.set_reduced_motion(enabled)
         if hasattr(self, "hud"):
@@ -1135,8 +1141,6 @@ class RivoMainWindow(QMainWindow):
                 duration_ms=int(event.get("duration_ms", 3200)),
             )
         elif etype == "navigation_mode_changed":
-            from app.computer.navigation_mode import NavigationMode
-
             raw_mode = str(event.get("new_mode", "background"))
             nav_map: dict[str, NavigationMode] = {
                 "dry-run": "dry-run",
@@ -1413,13 +1417,13 @@ class RivoMainWindow(QMainWindow):
         self._set_voice_visual_state("interrupted", "Stopped speaking")
 
     def _set_background_mode(self, enabled: bool) -> None:
-        self._run_in_background = bool(enabled)
+        self._run_in_background = enabled
         if self._tray_bg_action is not None:
             self._tray_bg_action.setChecked(self._run_in_background)
         self._prefs_store.save({"run_in_background": self._run_in_background})
 
     def _set_always_on_voice(self, enabled: bool) -> None:
-        self._always_on_voice = bool(enabled)
+        self._always_on_voice = enabled
         if self._always_on_voice:
             self._wake_enabled = True
         if self._tray_wake_action is not None:
@@ -1437,7 +1441,7 @@ class RivoMainWindow(QMainWindow):
         self._sync_wake_indicators()
 
     def _set_wake_enabled(self, enabled: bool) -> None:
-        self._wake_enabled = bool(enabled)
+        self._wake_enabled = enabled
         if not self._wake_enabled:
             self._always_on_voice = False
         self._prefs_store.save({"wake_word_enabled": self._wake_enabled, "always_on_voice": self._always_on_voice})
@@ -1709,7 +1713,7 @@ class RivoMainWindow(QMainWindow):
         self._maybe_resume_wake_daemon()
 
     def _voice_input_blocked(self) -> bool:
-        return self._mic_disabled_by_user or self._task_audio_blocked or bool(self._worker is not None and self._worker.isRunning())
+        return self._mic_disabled_by_user or self._task_audio_blocked or (self._worker is not None and self._worker.isRunning())
 
     def _on_stop_listening_clicked(self) -> None:
         """Hard-disable voice input until the user explicitly presses Talk."""
@@ -1753,7 +1757,7 @@ class RivoMainWindow(QMainWindow):
     def _on_handoff_state_changed(self, state_str: str, reason: str) -> None:
         state: HandoffState = state_str  # type: ignore[assignment]
         handoff: HandoffController | None = self._rt.get("handoff")
-        screen_active = bool(handoff.screen_control_active) if handoff is not None else False
+        screen_active = handoff.screen_control_active if handoff is not None else False
         self.overlay.set_handoff_state("idle" if (state == "agent_acting" and not screen_active) else state, reason)
         if state == "agent_acting":
             if screen_active and not self._mouse_takeover_timer.isActive():
@@ -1778,7 +1782,7 @@ class RivoMainWindow(QMainWindow):
             return
         current = handoff.navigation_mode or "background"
         try:
-            nxt = self._mode_order[(self._mode_order.index(current) + 1) % len(self._mode_order)]
+            nxt: NavigationMode = self._mode_order[(self._mode_order.index(current) + 1) % len(self._mode_order)]
         except ValueError:
             nxt = "background"
         change = handoff.set_navigation_mode(nxt, reason="switched from the menu bar")

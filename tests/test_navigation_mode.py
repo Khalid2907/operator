@@ -1,6 +1,7 @@
 """Tests for the Freefall-style navigation mode controller."""
 
 import unittest
+from typing import get_args
 
 from app.computer.navigation_mode import NavigationController, NavigationMode
 
@@ -62,7 +63,7 @@ class NavigationModeTests(unittest.TestCase):
 
     def test_mode_values(self) -> None:
         self.assertEqual(
-            set(NavigationMode.__args__), {"dry-run", "background", "drive", "guide"}
+            set(get_args(NavigationMode)), {"dry-run", "background", "drive", "guide"}
         )
 
 

@@ -463,9 +463,11 @@ def test_engine_observe_snapshot_includes_profile_and_browser(tmp_path: Path) ->
 
 
 def test_engine_visual_verification_falls_back_when_ax_unavailable(tmp_path: Path) -> None:
-    engine, perception, _d, _b, _h, _n = _build_engine(tmp_path)
+    engine, perception, _d, _b, _h, _n = _build_engine(
+        tmp_path,
+        config=EngineConfig(visual_verify=True, settle_ms=0),
+    )
     perception.ax_error = "Accessibility permission required."
-    engine._visual_enabled = True
     with patch.object(perception, "capture_screen", side_effect=RuntimeError("no screen recording")):
         state = engine._desktop_state("Notes")
     assert state["ax_digest"] == ""

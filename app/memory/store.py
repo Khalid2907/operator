@@ -634,7 +634,7 @@ class PersonalMemoryStore:
                 ORDER BY category ASC
                 """
             ).fetchall()
-        counts = {cat: 0 for cat in ALL_MEMORY_CATEGORIES}
+        counts: dict[str, int] = {str(cat): 0 for cat in ALL_MEMORY_CATEGORIES}
         for row in rows:
             counts[str(row["category"])] = int(row["cnt"])
         return counts

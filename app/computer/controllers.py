@@ -88,7 +88,7 @@ def normalize_key_and_modifiers(key: str, modifiers: list[str] | None = None) ->
     raw = (key or "").strip()
     mods: list[str] = []
     for m in modifiers or []:
-        norm_m = _MOD_ALIASES.get(str(m).strip().lower())
+        norm_m = _MOD_ALIASES.get(m.strip().lower())
         if norm_m and norm_m not in mods:
             mods.append(norm_m)
 
@@ -342,6 +342,7 @@ class BrowserController:
                 except Exception:
                     self._browser = self._pw.chromium.launch(headless=self.headless)
             if self._context is None:
+                assert self._browser is not None
                 self._context = self._browser.new_context(
                     viewport={"width": 1280, "height": 800},
                     accept_downloads=True,
@@ -512,12 +513,12 @@ class BrowserController:
         backend = self._ensure_backend()
         if backend == "playwright":
             pos = self._page.evaluate(
-                f"() => {{ window.scrollBy(0, {int(dy)}); return {{x: window.scrollX, y: window.scrollY}}; }}"
+                f"() => {{ window.scrollBy(0, {dy}); return {{x: window.scrollX, y: window.scrollY}}; }}"
             )
             return {"backend": "playwright", "dy": dy, "scroll": pos, "verified": True}
         assert self._cdp is not None
         pos = self._cdp.evaluate(
-            f"(() => {{ window.scrollBy(0, {int(dy)}); return {{x: window.scrollX, y: window.scrollY}}; }})()"
+            f"(() => {{ window.scrollBy(0, {dy}); return {{x: window.scrollX, y: window.scrollY}}; }})()"
         )
         return {"backend": "chrome_cdp", "dy": dy, "scroll": pos, "verified": True}
 
@@ -635,7 +636,7 @@ class BrowserController:
     def semantic_snapshot(self, *, max_elements: int = 40) -> dict[str, Any]:
         """Return structured interactive elements (DOM + accessibility attributes) for grounding."""
         backend = self._ensure_backend()
-        limit = max(1, min(int(max_elements), 120))
+        limit = max(1, min(max_elements, 120))
         js = f"""
         (() => {{
           const limit = {limit};
@@ -716,7 +717,7 @@ class BrowserController:
     ) -> dict[str, Any]:
         """Wait until a URL/text/selector condition holds; returns found=False honestly on timeout."""
         started = time.monotonic()
-        deadline = started + max(100, int(timeout_ms)) / 1000.0
+        deadline = started + max(100, timeout_ms) / 1000.0
         backend = self._ensure_backend()
         last_state: dict[str, Any] = {}
         while True:
@@ -848,7 +849,7 @@ class BrowserController:
                 if selector.strip()
                 else self._page.get_by_text(text.strip(), exact=False).first
             )
-            with self._page.expect_download(timeout=int(timeout_ms)) as dl_info:
+            with self._page.expect_download(timeout=timeout_ms) as dl_info:
                 loc.click(timeout=10_000)
             download = dl_info.value
             suggested = download.suggested_filename or target.name
