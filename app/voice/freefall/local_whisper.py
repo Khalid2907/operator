@@ -208,8 +208,8 @@ class LocalWhisperServer:
         server_bin: Path | None = None,
     ) -> None:
         self.model_path = model_path
-        self.port = int(port)
-        self.threads = max(1, min(8, int(threads)))
+        self.port = port
+        self.threads = max(1, min(8, threads))
         self._server_bin = server_bin
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None

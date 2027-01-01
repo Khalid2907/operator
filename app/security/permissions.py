@@ -365,7 +365,7 @@ class PermissionChecker:
     ) -> PermissionDecision:
         effective_risk, source = self._resolve_effective_risk(risk_level, category)
         force_explicit_prompt = False
-        caps = tuple(dict.fromkeys(str(c) for c in (capabilities or ())))
+        caps = tuple(dict.fromkeys(capabilities or ()))
         digest = action_digest(tool_name, arguments, preview or {})
         self.last_approval_preview = dict(preview or {})
         self.last_approval_digest = digest
@@ -460,7 +460,7 @@ class PermissionChecker:
         }
         try:
             if self._approval_handler is not None:
-                approved = bool(self._approval_handler(tool_name, arguments))
+                approved = self._approval_handler(tool_name, arguments)
                 if approved:
                     return PermissionDecision(
                         allowed=True,

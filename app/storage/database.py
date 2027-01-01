@@ -666,7 +666,7 @@ class TaskStore:
             (now, conversation_id),
         )
         self._conn.commit()
-        return int(cur.lastrowid or 0)
+        return cur.lastrowid or 0
 
     def get_conversation_messages(self, conversation_id: int) -> list[dict[str, Any]]:
         rows = self._conn.execute(

@@ -368,7 +368,7 @@ class SpeakerDiarizer:
         self.hop_s = max(0.4, hop_s)
         self.same_speaker_threshold = same_speaker_threshold
         self.pitch_diff_hz_switch = pitch_diff_hz_switch
-        self.frame_stride = max(1, int(frame_stride))
+        self.frame_stride = max(1, frame_stride)
         self._clusters: list[tuple[str, list[float], float | None, int]] = []
 
     def reset_session_clusters(self) -> None:
@@ -558,7 +558,7 @@ class SpeakerVerifier:
         threshold: float = 0.72,
     ) -> None:
         self.store_path = store_path
-        self.enabled = bool(enabled)
+        self.enabled = enabled
         self.threshold = max(0.45, min(0.95, float(threshold)))
         self._profile: dict[str, Any] | None = None
         self._load()
@@ -580,7 +580,7 @@ class SpeakerVerifier:
 
     def configure(self, *, enabled: bool | None = None, threshold: float | None = None) -> None:
         if enabled is not None:
-            self.enabled = bool(enabled)
+            self.enabled = enabled
         if threshold is not None:
             self.threshold = max(0.45, min(0.95, float(threshold)))
 

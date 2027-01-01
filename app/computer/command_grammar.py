@@ -683,7 +683,7 @@ class CommandExecutor:
         return {"ok": True, "verb": "copy", "region": region, "method": "screencapture+osascript", "evidence": detail}
 
     def set_frame_size(self, width: int, height: int) -> None:
-        self._last_frame = (int(width), int(height))
+        self._last_frame = (width, height)
 
     def set_element_table(self, elements: dict[int, dict[str, Any]]) -> None:
         self._element_table = dict(elements)
@@ -816,7 +816,7 @@ class CommandExecutor:
             return {"ok": True, "verb": "inspect", "region": {"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}}
 
         if verb == "copy":
-            dry_run = bool(self.navigation is not None and self.navigation.is_dry_run())
+            dry_run = self.navigation is not None and self.navigation.is_dry_run()
             return self._copy_region({"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}, dry_run=dry_run)
 
         if verb in {"say", "done", "note"}:

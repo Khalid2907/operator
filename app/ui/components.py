@@ -197,7 +197,7 @@ class VoiceActivityBar(QFrame):
         self.apply_theme(theme)
 
     def apply_theme(self, mode: str) -> None:
-        self._theme = "light" if str(mode).lower() == "light" else "dark"
+        self._theme = "light" if mode.lower() == "light" else "dark"
         p = get_palette(self._theme)
         self.transcript_lbl.setStyleSheet(f"font-size: 12px; color: {p.text_muted};")
         self.audio_btn.setIcon(make_glyph_icon("sliders", p.text_secondary, 14))
@@ -262,11 +262,11 @@ class VoiceActivityBar(QFrame):
         self.visualizer.set_level(rms)
 
     def set_muted(self, muted: bool) -> None:
-        self._muted = bool(muted)
+        self._muted = muted
         self._refresh_control_icons()
 
     def set_listening_disabled(self, disabled: bool) -> None:
-        self._mic_disabled = bool(disabled)
+        self._mic_disabled = disabled
         self._refresh_control_icons()
 
 

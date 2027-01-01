@@ -77,7 +77,7 @@ class WhisperCppBackend:
     ) -> None:
         self._cli_path = cli_path
         self._model_path = model_path
-        self.threads = max(1, min(8, int(threads)))
+        self.threads = max(1, min(8, threads))
         self.timeout_s = max(5.0, float(timeout_s))
 
     @property
@@ -251,7 +251,7 @@ class HybridASREngine:
 
     @property
     def whisper_server_running(self) -> bool:
-        return bool(self.whisper_server is not None and self.whisper_server.is_running())
+        return self.whisper_server is not None and self.whisper_server.is_running()
 
     def ensure_warm_server(self, *, wait_s: float = 8.0) -> bool:
         """Start the local loopback whisper-server (127.0.0.1) for ~150 ms warm Metal GPU ASR."""

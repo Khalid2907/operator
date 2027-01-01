@@ -276,7 +276,7 @@ class FilesystemIndex:
                             fpath.name,
                             ext,
                             _file_type_label(fpath),
-                            int(st.st_size),
+                            st.st_size,
                             mod_iso,
                             str(fpath.parent),
                             perms,

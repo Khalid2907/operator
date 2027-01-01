@@ -43,7 +43,7 @@ class IntegrationError(RuntimeError):
         details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
-        self.code = str(code)
+        self.code = code
         self.message = message
         self.status_code = status_code
         self.retryable = retryable

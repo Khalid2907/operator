@@ -194,13 +194,13 @@ class PerceptionEngine:
         cmd = ["screencapture", "-x"]
         mode = "full_screen"
         if window_id is not None:
-            cmd.extend(["-l", str(int(window_id))])
+            cmd.extend(["-l", str(window_id)])
             mode = "window"
         elif region is not None:
             x, y, w, h = region
             if w <= 0 or h <= 0:
                 raise ValueError("Region width and height must be positive integers.")
-            cmd.extend(["-R", f"{int(x)},{int(y)},{int(w)},{int(h)}"])
+            cmd.extend(["-R", f"{x},{y},{w},{h}"])
             mode = "region"
         cmd.append(str(target))
 

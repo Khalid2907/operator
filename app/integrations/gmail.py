@@ -353,7 +353,7 @@ class GmailService:
         unanswered_only: bool = False,
     ) -> dict[str, Any]:
         self._ensure_scopes({_READ_SCOPE, _MODIFY_SCOPE, _FULL_SCOPE}, operation="search_threads")
-        limit = max(1, min(int(max_results), 25))
+        limit = max(1, min(max_results, 25))
         params: dict[str, Any] = {"maxResults": limit}
         if query.strip():
             params["q"] = query.strip()
@@ -414,7 +414,7 @@ class GmailService:
             raise IntegrationError("invalid_arguments", "thread_id is required.")
         raw = self._api_request("GET", f"threads/{quote(tid, safe='')}", params={"format": "full"})
         all_msgs = [_parse_message(m, include_body=True) for m in (raw.get("messages") or [])]
-        msgs = all_msgs[-max(1, min(int(max_messages), 50)) :]
+        msgs = all_msgs[-max(1, min(max_messages, 50)) :]
         latest = msgs[-1] if msgs else {}
         my_email = self._account_email().lower()
         latest_labels = set(latest.get("label_ids") or [])
@@ -443,7 +443,7 @@ class GmailService:
 
     def list_drafts(self, *, max_results: int = 10) -> dict[str, Any]:
         self._ensure_scopes({_READ_SCOPE, _COMPOSE_SCOPE, _MODIFY_SCOPE, _FULL_SCOPE}, operation="list_drafts")
-        limit = max(1, min(int(max_results), 25))
+        limit = max(1, min(max_results, 25))
         listing = self._api_request("GET", "drafts", params={"maxResults": limit})
         drafts: list[dict[str, Any]] = []
         for item in (listing.get("drafts") or [])[:limit]:

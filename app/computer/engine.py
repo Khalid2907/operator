@@ -99,7 +99,7 @@ class ComputerUseEngine:
         self.compatibility = compatibility or get_compatibility_registry()
         self.config = config or EngineConfig.from_env()
         self._overlay_callback = overlay_callback
-        self._visual_enabled = bool(self.config.visual_verify)
+        self._visual_enabled = self.config.visual_verify
         self._lock = threading.RLock()
 
     # ── Session / gate helpers ────────────────────────────────────────────
@@ -312,7 +312,7 @@ class ComputerUseEngine:
                     app_name=app_name or None,
                     role=role or None,
                     image_path=image_path or fresh_shot,
-                    allow_vlm_fallback=bool(use_vlm),
+                    allow_vlm_fallback=use_vlm,
                 )
             except Exception as exc:
                 grounded = {"found": False, "method": "error", "ax_note": str(exc)}
@@ -822,7 +822,7 @@ class ComputerUseEngine:
         title = str(res.get("title", ""))
         status = res.get("http_status")
         ok_status = status is None or int(status) < 400
-        verified = bool(final_url.startswith(("http://", "https://"))) and ok_status
+        verified = final_url.startswith(("http://", "https://")) and ok_status
         evidence = f"final_url={final_url} title='{title}' http_status={status}"
         return {
             "ok": True,
@@ -845,7 +845,7 @@ class ComputerUseEngine:
             raise ComputerUseError(str(exc), "os_permission_required") from exc
         except Exception as exc:
             raise ComputerUseError(f"Browser search failed: {exc}", "browser_search_failed") from exc
-        verified = bool(str(res.get("url", "")).startswith(("http://", "https://"))) and bool(
+        verified = str(res.get("url", "")).startswith(("http://", "https://")) and bool(
             str(res.get("title", "")).strip()
         )
         evidence = (
@@ -970,7 +970,7 @@ class ComputerUseEngine:
             return {**res, "verified": verified, "evidence": f"tabs={len(tabs)} active_url={res.get('url', '')}"}
         if act == "switch":
             res = browser.switch_tab(index=index)
-            verified = int(res.get("active_index", -1)) == int(index)
+            verified = int(res.get("active_index", -1)) == index
             return {**res, "verified": verified, "evidence": f"active_index={res.get('active_index')} url={res.get('url', '')}"}
         tabs = browser.list_tabs()
         return {"tabs": tabs, "verified": True, "evidence": f"{len(tabs)} open tab(s)"}

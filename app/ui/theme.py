@@ -121,7 +121,7 @@ LIGHT_PALETTE: Final[ThemePalette] = ThemePalette(
 
 
 def get_palette(mode: str = "dark") -> ThemePalette:
-    return LIGHT_PALETTE if str(mode).lower() == "light" else DARK_PALETTE
+    return LIGHT_PALETTE if mode.lower() == "light" else DARK_PALETTE
 
 
 class RivoTokens:
@@ -239,7 +239,7 @@ def make_glyph_icon(name: str, color: str = "#A1A1AA", size: int = 16) -> QIcon:
         f'fill="none" stroke="{color}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">'
         f"{body}</svg>"
     )
-    px = max(16, int(size * 2))
+    px = max(16, size * 2)
     pix = QPixmap(px, px)
     pix.fill(Qt.GlobalColor.transparent)
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
@@ -276,7 +276,7 @@ def render_brand_mark(size: int, *, theme: str = "dark", dpr: float = 2.0) -> QP
     pix.fill(Qt.GlobalColor.transparent)
     if MARK_SVG.exists():
         raw = MARK_SVG.read_text(encoding="utf-8")
-        if str(theme).lower() == "light":
+        if theme.lower() == "light":
             raw = (
                 raw.replace("#FFFFFF", "#18181B")
                 .replace("#E6EDF7", "#27272A")

@@ -233,7 +233,7 @@ class VoiceSpeaker:
         if arabic_voice is not None and _SAFE_VOICE_RE.match(arabic_voice.strip()):
             self.arabic_voice = arabic_voice.strip()
         if rate_wpm is not None:
-            self.rate_wpm = max(120, min(320, int(rate_wpm)))
+            self.rate_wpm = max(120, min(320, rate_wpm))
 
     def speak(self, text: str) -> list[str]:
         """Queue Markdown or plain text to be spoken sentence by sentence."""

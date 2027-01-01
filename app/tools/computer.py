@@ -422,7 +422,7 @@ def register_computer_tools(
         if region is not None:
             if len(region) != 4:
                 raise ValueError("region must have exactly 4 integers: [x, y, width, height].")
-            reg_tuple = (int(region[0]), int(region[1]), int(region[2]), int(region[3]))
+            reg_tuple = (region[0], region[1], region[2], region[3])
         if on_overlay is not None:
             on_overlay({"type": "overlay_capture_pause", "paused": True})
         try:

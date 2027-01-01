@@ -52,7 +52,7 @@ class VerifiedOutcomeMemoryHook:
     ) -> None:
         self.memory = memory
         env_flag = os.getenv("RIVO_MEMORY_AUTO_RECORD", "1").strip().lower()
-        self.enabled: bool = (env_flag not in {"0", "false", "no", "off"}) if enabled is None else bool(enabled)
+        self.enabled: bool = (env_flag not in {"0", "false", "no", "off"}) if enabled is None else enabled
         self.redactor = redactor or get_default_redactor()
 
     def on_task_finalized(
@@ -128,7 +128,7 @@ class VerifiedOutcomeMemoryHook:
                 "verified_actions": verified_actions,
                 "receipt_digests": receipt_digests[:12],
                 "tools": unique_tools[:12],
-                "turn_tainted": bool(turn_tainted),
+                "turn_tainted": turn_tainted,
             },
         )
         return self.memory.personal.upsert(record, change_reason="verified_task_outcome")

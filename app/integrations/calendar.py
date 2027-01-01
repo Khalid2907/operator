@@ -175,7 +175,7 @@ class CalendarService:
     ) -> dict[str, Any]:
         self._ensure_scopes({_EVENTS_SCOPE, _FULL_CAL_SCOPE, _READ_CAL_SCOPE}, operation="list_events")
         params: dict[str, Any] = {
-            "maxResults": max(1, min(int(max_results), 50)),
+            "maxResults": max(1, min(max_results, 50)),
             "singleEvents": "true",
             "orderBy": "startTime",
         }

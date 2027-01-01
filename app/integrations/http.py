@@ -88,8 +88,8 @@ class HttpTransport:
             tag = type(exc).__name__
             raise HttpTransportError(f"HTTP request failed ({tag}): {exc}", retryable=True) from exc
         return HttpResult(
-            status_code=int(resp.status_code),
-            headers={str(k): str(v) for k, v in dict(resp.headers).items()},
+            status_code=resp.status_code,
+            headers=dict(resp.headers),
             body=resp.content or b"",
         )
 

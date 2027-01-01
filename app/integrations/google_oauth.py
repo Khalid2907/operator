@@ -162,7 +162,7 @@ class LoopbackServer:
         self.host = host or "127.0.0.1"
         self.callback_path = callback_path
         try:
-            self._server = ThreadingHTTPServer((self.host, int(port)), _CallbackHandler)
+            self._server = ThreadingHTTPServer((self.host, port), _CallbackHandler)
         except OSError as exc:
             raise IntegrationError(
                 "port_in_use",
@@ -173,7 +173,7 @@ class LoopbackServer:
         self._server.callbacks = queue.Queue()  # type: ignore[attr-defined]
         self._server.expected_state = ""  # type: ignore[attr-defined]
         self._server.callback_path = self.callback_path  # type: ignore[attr-defined]
-        self.port = int(self._server.server_address[1])
+        self.port = self._server.server_address[1]
         self.redirect_uri = f"http://{self.host}:{self.port}{self.callback_path}"
         self._thread = threading.Thread(
             target=self._server.serve_forever,

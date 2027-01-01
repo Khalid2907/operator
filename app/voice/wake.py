@@ -278,7 +278,7 @@ class WakeWordDaemon:
         if chunk_seconds is not None:
             self.asr_engine.chunk_seconds = max(10.0, min(45.0, float(chunk_seconds)))
         if barge_in_enabled is not None:
-            self.barge_in_enabled = bool(barge_in_enabled)
+            self.barge_in_enabled = barge_in_enabled
 
     def set_mode(self, mode: VoiceListenMode) -> None:
         """Hot-switch between open, wake, and barge_in modes without restarting audio engine."""

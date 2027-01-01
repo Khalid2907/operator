@@ -243,7 +243,7 @@ class CollapsibleSidebar(QFrame):
         self.mic_pill_btn.setStyleSheet("")
 
     def set_reduced_motion(self, enabled: bool) -> None:
-        self._reduced_motion = bool(enabled)
+        self._reduced_motion = enabled
 
     def _on_nav_clicked(self, index: int) -> None:
         self.set_active_nav(index)
@@ -320,7 +320,7 @@ class CollapsibleSidebar(QFrame):
         self.conv_list.blockSignals(False)
 
     def set_footer_status(self, *, mic_text: str, mic_active: bool, model_summary: str) -> None:
-        self._mic_active = bool(mic_active)
+        self._mic_active = mic_active
         self.mic_pill_btn.setToolTip(f"{mic_text} — click to toggle always-on voice")
         self._refresh_mic_icon()
         self.profile_btn.setText("  Profile")

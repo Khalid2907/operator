@@ -57,7 +57,7 @@ class VoiceVisualizerWidget(QWidget):
         self._timer.start(45)
 
     def set_reduced_motion(self, enabled: bool) -> None:
-        self._reduced_motion = bool(enabled)
+        self._reduced_motion = enabled
         self.update()
 
     def set_state(self, state: str) -> None:
@@ -289,7 +289,7 @@ class FloatingVoiceHUD(QWidget):
         self.adjustSize()
 
     def apply_theme(self, mode: str) -> None:
-        self._theme = "light" if str(mode).lower() == "light" else "dark"
+        self._theme = "light" if mode.lower() == "light" else "dark"
         p = get_palette(self._theme)
         pill_bg = "rgba(255, 255, 255, 246)" if self._theme == "light" else "rgba(18, 18, 22, 244)"
         self.pill.setStyleSheet(
@@ -420,7 +420,7 @@ class FloatingVoiceHUD(QWidget):
         self.visualizer.set_level(rms)
 
     def set_muted(self, muted: bool) -> None:
-        self._muted = bool(muted)
+        self._muted = muted
         self._sync_hud_icons()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

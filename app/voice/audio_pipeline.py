@@ -186,17 +186,17 @@ class VADConfig:
 
     def clamped(self) -> VADConfig:
         return VADConfig(
-            sample_rate=max(8000, int(self.sample_rate)),
+            sample_rate=max(8000, self.sample_rate),
             min_speech_db=max(-65.0, min(-20.0, float(self.min_speech_db))),
             speech_margin_db=max(4.0, min(24.0, float(self.speech_margin_db))),
-            min_speech_ms=max(60, min(1000, int(self.min_speech_ms))),
+            min_speech_ms=max(60, min(1000, self.min_speech_ms)),
             silence_endpoint_s=max(0.8, min(5.0, float(self.silence_endpoint_s))),
             clause_extension_s=max(0.0, min(2.5, float(self.clause_extension_s))),
             trigger_only_silence_s=max(2.0, min(10.0, float(self.trigger_only_silence_s))),
             max_command_seconds=max(15.0, min(600.0, float(self.max_command_seconds))),
-            pre_roll_ms=max(100, min(1500, int(self.pre_roll_ms))),
-            post_roll_ms=max(0, min(1000, int(self.post_roll_ms))),
-            noise_escape_ms=max(0, min(3000, int(self.noise_escape_ms))),
+            pre_roll_ms=max(100, min(1500, self.pre_roll_ms)),
+            post_roll_ms=max(0, min(1000, self.post_roll_ms)),
+            noise_escape_ms=max(0, min(3000, self.noise_escape_ms)),
             noise_escape_db=max(4.0, min(24.0, float(self.noise_escape_db))),
             noise_steady_db=max(2.0, min(14.0, float(self.noise_steady_db))),
             chunk_seconds=max(10.0, min(45.0, float(self.chunk_seconds))),
