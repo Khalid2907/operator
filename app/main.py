@@ -41,6 +41,8 @@ from app.tools.filesystem import register_filesystem_tools
 from app.tools.integrations import register_integration_tools
 from app.tools.registry import ToolRegistry, ToolSpec
 from app.tools.router import ToolRouter
+from app.voice.coordinator import VoiceSessionCoordinator
+from app.voice.personality import VoicePersonalityStore
 
 
 class _DiscoverToolsArgs(BaseModel):
@@ -201,6 +203,14 @@ def build_runtime(
         on_event=on_event,
     )
 
+    voice_personality_store = VoicePersonalityStore.for_vault(vault.root)
+    voice_coordinator = VoiceSessionCoordinator(
+        handoff=handoff,
+        personality_store=voice_personality_store,
+        run_goal=agent.run,
+        cancel_agent=agent.cancel_current_task,
+    )
+
     return {
         "model": resolved_model,
         "base_url": resolved_url,
@@ -232,6 +242,8 @@ def build_runtime(
         "gmail": gmail_svc,
         "calendar": calendar_svc,
         "integrations": integrations,
+        "voice_personality_store": voice_personality_store,
+        "voice_coordinator": voice_coordinator,
         "tool_router": tool_router,
         "conversation": conversation,
         "registry": registry,
