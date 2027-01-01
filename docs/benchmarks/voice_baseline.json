@@ -1,0 +1,200 @@
+{
+  "git_commit": "d4bd61a",
+  "endpointing_wake_mode": {
+    "short_cmd": {
+      "total_s": 1.67,
+      "captured_s": 1.6,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "medium_cmd": {
+      "total_s": 3.64,
+      "captured_s": 3.58,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "long_continuous": {
+      "total_s": 16.14,
+      "captured_s": 6.53,
+      "cut_at_s": 6.59,
+      "cut_reason": "wake_max>=6.0s",
+      "lost_voiced_s": 7.62,
+      "truncated": true
+    },
+    "long_with_pauses": {
+      "total_s": 18.64,
+      "captured_s": 4.1,
+      "cut_at_s": 4.16,
+      "cut_reason": "wake_pause>=0.75s",
+      "lost_voiced_s": 9.86,
+      "truncated": true
+    },
+    "mixed_ar_en": {
+      "total_s": 7.53,
+      "captured_s": 6.53,
+      "cut_at_s": 6.59,
+      "cut_reason": "wake_max>=6.0s",
+      "lost_voiced_s": 0.58,
+      "truncated": true
+    },
+    "change_of_thought": {
+      "total_s": 8.82,
+      "captured_s": 3.78,
+      "cut_at_s": 3.84,
+      "cut_reason": "wake_pause>=0.75s",
+      "lost_voiced_s": 3.52,
+      "truncated": true
+    },
+    "noisy_cmd": {
+      "total_s": 7.14,
+      "captured_s": 4.16,
+      "cut_at_s": 5.18,
+      "cut_reason": "wake_pause>=0.75s",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    }
+  },
+  "endpointing_open_mode": {
+    "short_cmd": {
+      "total_s": 1.67,
+      "captured_s": 1.6,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "medium_cmd": {
+      "total_s": 3.64,
+      "captured_s": 3.58,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "long_continuous": {
+      "total_s": 16.14,
+      "captured_s": 16.08,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "long_with_pauses": {
+      "total_s": 18.64,
+      "captured_s": 4.42,
+      "cut_at_s": 4.48,
+      "cut_reason": "open_silence>=1.05s",
+      "lost_voiced_s": 9.86,
+      "truncated": true
+    },
+    "mixed_ar_en": {
+      "total_s": 7.53,
+      "captured_s": 7.47,
+      "cut_at_s": null,
+      "cut_reason": "completed_stream",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    },
+    "change_of_thought": {
+      "total_s": 8.82,
+      "captured_s": 4.1,
+      "cut_at_s": 4.16,
+      "cut_reason": "open_silence>=1.05s",
+      "lost_voiced_s": 3.52,
+      "truncated": true
+    },
+    "noisy_cmd": {
+      "total_s": 7.14,
+      "captured_s": 4.48,
+      "cut_at_s": 5.5,
+      "cut_reason": "open_silence>=1.05s",
+      "lost_voiced_s": 0.0,
+      "truncated": false
+    }
+  },
+  "summary": {
+    "wake_mode_complete_capture_rate": 0.429,
+    "wake_mode_truncation_rate": 0.571,
+    "open_mode_complete_capture_rate": 0.714,
+    "open_mode_truncation_rate": 0.286,
+    "noisy_cmd_stuck_on_steady_noise_open": false,
+    "open_mode_addressing_accuracy": 0.429,
+    "open_mode_false_activation_rate": 1.0,
+    "wake_mode_direct_recall": 0.75,
+    "wake_mode_followup_recall": 0.0,
+    "wake_mode_overall_addressing_accuracy": 0.786,
+    "interruption_accuracy": 0.7,
+    "voice_barge_in_during_tts_supported": false,
+    "speaker_diarization_supported": false,
+    "speaker_verification_supported": false,
+    "bilingual_code_switch_offline_supported": false,
+    "rivo_speech_idle_cpu_pct": null,
+    "rivo_speech_rss_mb": null
+  },
+  "interruption_details": [
+    {
+      "text": "Stop.",
+      "expected": "cancel",
+      "got": "cancel",
+      "ok": true
+    },
+    {
+      "text": "Cancel that.",
+      "expected": "cancel",
+      "got": "cancel",
+      "ok": true
+    },
+    {
+      "text": "Wait.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "استنى.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "خلاص وقف.",
+      "expected": "cancel",
+      "got": "pause",
+      "ok": false
+    },
+    {
+      "text": "Stop, change the plan.",
+      "expected": "correction",
+      "got": "cancel",
+      "ok": false
+    },
+    {
+      "text": "No, do something else.",
+      "expected": "correction",
+      "got": "none",
+      "ok": false
+    },
+    {
+      "text": "استنى، don't execute that yet.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "Stop the timer in ten minutes.",
+      "expected": "none",
+      "got": "none",
+      "ok": true
+    },
+    {
+      "text": "Wait for the file to finish downloading.",
+      "expected": "none",
+      "got": "none",
+      "ok": true
+    }
+  ]
+}

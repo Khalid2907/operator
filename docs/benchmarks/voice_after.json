@@ -1,0 +1,157 @@
+{
+  "vad_and_asr": {
+    "short_cmd": {
+      "total_s": 1.67,
+      "captured_s": 3.74,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 461.9,
+      "wer": 0.0,
+      "transcript": "Rivo, Open Safari"
+    },
+    "medium_cmd": {
+      "total_s": 3.64,
+      "captured_s": 5.68,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 496.2,
+      "wer": 0.0,
+      "transcript": "Rivo, Open Chrome and Search for AI Engineering Resources"
+    },
+    "long_continuous": {
+      "total_s": 16.14,
+      "captured_s": 18.2,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 937.2,
+      "wer": 0.0,
+      "transcript": "Rivo, Open My Downloads folder, inspect the files, create separate folders for documents, images, videos, and archives. Then organize the files into the appropriate folders. After that, verify that everything was moved correctly and give me a summary."
+    },
+    "long_with_pauses": {
+      "total_s": 18.64,
+      "captured_s": 20.7,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 744.5,
+      "wer": 0.0,
+      "transcript": "Rivo, Open My Downloads folder, Inspect the files, Create separate folders for documents, images, videos, and archives. Then organize the files into the appropriate folders. After that, verify that everything was moved correctly and give me a summary."
+    },
+    "mixed_ar_en": {
+      "total_s": 7.53,
+      "captured_s": 9.58,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 653.8,
+      "wer": 0.111,
+      "transcript": "ريفو، افتح، Downloads Folder، وأعمل، Folders، للصور وقال، Documents."
+    },
+    "change_of_thought": {
+      "total_s": 8.82,
+      "captured_s": 10.84,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 608.0,
+      "wer": 0.0,
+      "transcript": "Rivo, Open Chrome and Search for Python Tutorials. Actually Wait, Open Downloads and Find Duplicate Files Instead."
+    },
+    "noisy_cmd": {
+      "total_s": 7.14,
+      "captured_s": 5.32,
+      "utterance_segments": 1,
+      "truncated": false,
+      "asr_backend": "whisper.cpp",
+      "asr_latency_ms": 491.0,
+      "wer": 0.0,
+      "transcript": "Rivo, Open Chrome and search for AI engineering resources."
+    }
+  },
+  "summary": {
+    "complete_capture_rate": 1.0,
+    "truncation_rate": 0.0,
+    "mean_english_wer": 0.0,
+    "mixed_ar_en_wer": 0.111,
+    "mean_asr_latency_ms": 627.5,
+    "addressing_accuracy": 1.0,
+    "false_activation_rate": 0.0,
+    "wake_direct_recall": 1.0,
+    "followup_session_recall": 1.0,
+    "interruption_accuracy": 1.0,
+    "voice_barge_in_during_tts_supported": true,
+    "diarization_single_speaker_count": 1,
+    "diarization_two_speaker_count": 2,
+    "diarization_two_speaker_detected": true,
+    "diarization_latency_ms": 419.8,
+    "verification_owner_status": "verified",
+    "verification_owner_score": 0.974,
+    "verification_other_status": "rejected",
+    "verification_other_score": 0.572
+  },
+  "interruption_details": [
+    {
+      "text": "Stop.",
+      "expected": "cancel",
+      "got": "cancel",
+      "ok": true
+    },
+    {
+      "text": "Cancel that.",
+      "expected": "cancel",
+      "got": "cancel",
+      "ok": true
+    },
+    {
+      "text": "Wait.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "استنى.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "خلاص وقف.",
+      "expected": "cancel",
+      "got": "cancel",
+      "ok": true
+    },
+    {
+      "text": "Stop, change the plan.",
+      "expected": "correction",
+      "got": "correction",
+      "ok": true
+    },
+    {
+      "text": "No, do something else.",
+      "expected": "correction",
+      "got": "correction",
+      "ok": true
+    },
+    {
+      "text": "استنى، don't execute that yet.",
+      "expected": "pause",
+      "got": "pause",
+      "ok": true
+    },
+    {
+      "text": "Stop the timer in ten minutes.",
+      "expected": "none",
+      "got": "none",
+      "ok": true
+    },
+    {
+      "text": "Wait for the file to finish downloading.",
+      "expected": "none",
+      "got": "none",
+      "ok": true
+    }
+  ]
+}
