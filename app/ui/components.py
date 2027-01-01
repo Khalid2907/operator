@@ -262,9 +262,10 @@ class InlineApprovalBanner(QFrame):
         btns.addStretch()
         lay.addLayout(btns)
 
-    def show_request(self, tool_name: str, summary_text: str) -> None:
+    def show_request(self, tool_name: str, summary_text: str, *, allow_trust: bool = True) -> None:
         self.title_lbl.setText(f"Allow '{tool_name}'?")
-        self.details_lbl.setText(summary_text[:1200])
+        self.details_lbl.setText(summary_text[:2400])
+        self.always_btn.setVisible(allow_trust)
         self.setVisible(True)
 
     def clear_request(self) -> None:

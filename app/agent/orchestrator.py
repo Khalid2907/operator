@@ -10,12 +10,14 @@ from typing import Any, Protocol
 from app.agent.context import ConversationBuffer, compact_tool_outcome
 from app.agent.memory import MemoryManager
 from app.agent.planner import Planner
+from app.agent.trace import TraceRecorder
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
 from app.computer.session_state import ComputerSessionState
 from app.computer.task_queue import ListResult, TaskList, outcome, report as task_list_report, split
 from app.llm.ollama_client import OllamaClient
 from app.llm.profiles import ProfileName, get_profile
+from app.llm.provider import ModelProvider, provider_for_client
 from app.llm.router import ModelRouter
 from app.llm.schemas import ExecutionPlan
 from app.personal_voice.engine import PersonalVoiceEngine
@@ -224,10 +226,13 @@ class Orchestrator:
         perception: PerceptionEngine | None = None,
         tool_router: ToolRouter | None = None,
         model_router: ModelRouter | None = None,
+        provider: ModelProvider | None = None,
         conversation: ConversationBuffer | None = None,
         on_event: EventCallback | None = None,
         max_steps: int | None = None,
         adaptive_think: bool | None = None,
+        deadline_seconds: float | None = None,
+        token_budget: int | None = None,
     ) -> None:
         self.client = client
         self.registry = registry
@@ -244,6 +249,7 @@ class Orchestrator:
         self.perception = perception
         self.tool_router = tool_router or ToolRouter(registry, max_tools=14)
         self.model_router = model_router
+        self.provider = provider or provider_for_client(client, model_router=model_router)
         self.conversation = conversation or ConversationBuffer(max_turns=6)
         self.on_event = on_event
         self.max_steps = (
@@ -256,7 +262,21 @@ class Orchestrator:
             if adaptive_think is not None
             else os.getenv("RIVO_ADAPTIVE_THINK", "0").strip() == "1"
         )
+        env_deadline = os.getenv("RIVO_TASK_DEADLINE_S", "0").strip()
+        self.deadline_seconds = (
+            deadline_seconds
+            if deadline_seconds is not None
+            else (float(env_deadline) if env_deadline else 0.0)
+        )
+        env_budget = os.getenv("RIVO_TOKEN_BUDGET", "0").strip()
+        self.token_budget = (
+            token_budget
+            if token_budget is not None
+            else (int(env_budget) if env_budget else 0)
+        )
         self.last_run_metrics: dict[str, Any] = {}
+        self.last_trace: TraceRecorder | None = None
+        self._active_trace: TraceRecorder | None = None
         self._cancel_event = threading.Event()
 
     def cancel_current_task(self, reason: str = "Cancelled by user") -> None:
@@ -271,6 +291,12 @@ class Orchestrator:
         self.session_state = ComputerSessionState()
 
     def _emit(self, event: dict[str, Any]) -> None:
+        trace = self._active_trace
+        if trace is not None:
+            try:
+                trace.record(event)
+            except Exception:
+                pass
         if self.on_event is not None:
             self.on_event(event)
 
@@ -287,7 +313,7 @@ class Orchestrator:
         return "\n".join(lines)
 
     def _select_model(self, role: str, *, goal: str, tools_attached: bool) -> str | None:
-        if self.model_router is None or not isinstance(self.client, OllamaClient):
+        if self.model_router is None or self.provider is None:
             return None
         choice = self.model_router.select(role, goal=goal, tools_attached=tools_attached)  # type: ignore[arg-type]
         return choice.model
@@ -302,7 +328,7 @@ class Orchestrator:
         stream_tokens: bool = False,
     ) -> dict[str, Any]:
         profile = get_profile(profile_name, adaptive_think=self.adaptive_think)
-        if isinstance(self.client, OllamaClient):
+        if self.provider is not None:
             has_tools = bool(tools)
             role = "recovery" if profile_name == "recovery" else (
                 self.model_router.classify_goal_role(goal, has_tools=has_tools)
@@ -315,11 +341,10 @@ class Orchestrator:
                 if stream_tokens and self.on_event is not None
                 else None
             )
-            return self.client.chat_messages(
+            return self.provider.chat_with_profile(
                 messages,
                 tools=tools if tools else None,
-                think=profile.think,
-                options=profile.to_ollama_options(),
+                profile=profile,
                 model=chosen_model,
                 on_token=token_cb,
             )
@@ -415,9 +440,18 @@ class Orchestrator:
         """Execute a single task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
         self._cancel_event.clear()
         started = time.perf_counter()
+        trace = TraceRecorder(goal, redactor=self.redactor)
+        self.last_trace = trace
+        self._active_trace = trace
 
         def _elapsed_ms() -> int:
             return int((time.perf_counter() - started) * 1000)
+
+        def _finish_trace(status: str, answer: str, metrics: dict[str, Any]) -> None:
+            if trace is self._active_trace:
+                trace.finish(status=status, answer=answer, metrics=metrics)
+                self.last_trace = trace
+                self._active_trace = None
 
         # 1. Dynamic intent-based tool routing FIRST so we know whether screen perception is needed
         all_registered = set(self.registry.list_tools())
@@ -554,6 +588,8 @@ class Orchestrator:
         recovery_attempts = 0
         verified_actions = 0
         failed_actions = 0
+        unverified_actions = 0
+        unverified_tools: list[str] = []
         last_error_text = ""
         completed_summaries: list[str] = []
         total_prompt_tokens = 0
@@ -612,12 +648,35 @@ class Orchestrator:
                         tools_total=total_tools,
                     )
                 self._emit({"type": "answer", "content": cancel_msg, "steps": steps_used})
+                _finish_trace("cancelled", cancel_msg, {"steps": steps_used})
                 return cancel_msg
             _drain_live_redirects()
             return None
 
+        def _count_outcome(outcome: dict[str, Any], name: str) -> None:
+            nonlocal verified_actions, unverified_actions
+            if not outcome.get("ok"):
+                return
+            if not outcome.get("verification_required"):
+                return
+            if outcome.get("verified"):
+                verified_actions += 1
+            elif outcome.get("executed", True):
+                unverified_actions += 1
+                unverified_tools.append(name)
+
         def _finalize_answer(answer: str, *, status: str = "completed") -> str:
             elapsed = _elapsed_ms()
+            verification_warning = ""
+            if unverified_actions:
+                names = ", ".join(dict.fromkeys(unverified_tools))
+                verification_warning = (
+                    f"{unverified_actions} consequential action(s) ran without verification "
+                    f"evidence ({names}). Treat their outcome as unconfirmed."
+                )
+                if answer:
+                    answer = f"{answer.rstrip()}\n\nVerification note: {verification_warning}"
+            all_verified = failed_actions == 0 and unverified_actions == 0
             self.last_run_metrics = {
                 "prompt_tokens": total_prompt_tokens,
                 "eval_tokens": total_eval_tokens,
@@ -628,7 +687,9 @@ class Orchestrator:
                 "duration_ms": elapsed,
                 "turn_tainted": turn_tainted,
                 "verified_actions": verified_actions,
+                "unverified_actions": unverified_actions,
                 "failed_actions": failed_actions,
+                "all_verified": all_verified,
                 "recovery_attempts": recovery_attempts,
                 "model": self.model_router.last_choice.model if self.model_router else self.client.model,
             }
@@ -662,13 +723,16 @@ class Orchestrator:
                 {
                     "type": "verification",
                     "verified_actions": verified_actions,
+                    "unverified_actions": unverified_actions,
                     "failed_actions": failed_actions,
                     "recovery_attempts": recovery_attempts,
-                    "all_verified": failed_actions == 0,
+                    "all_verified": all_verified,
+                    "warning": verification_warning,
                 }
             )
             self._emit({"type": "metrics", **self.last_run_metrics})
             self._emit({"type": "answer", "content": answer, "steps": steps_used})
+            _finish_trace(status, answer, self.last_run_metrics)
             return answer
 
         def _advance_plan_progress(tool_ok: bool, verified: bool) -> None:
@@ -689,6 +753,19 @@ class Orchestrator:
                 if cancelled is not None:
                     return cancelled
 
+                if self.deadline_seconds > 0 and (time.perf_counter() - started) >= self.deadline_seconds:
+                    stop_budget = (
+                        f"Stopped: task deadline of {self.deadline_seconds:.0f}s exceeded "
+                        f"after {steps_used} step(s). What completed is in the step log."
+                    )
+                    return _finalize_answer(stop_budget, status="budget_exceeded")
+                if self.token_budget > 0 and (total_prompt_tokens + total_eval_tokens) >= self.token_budget:
+                    stop_budget = (
+                        f"Stopped: token budget of {self.token_budget} reached "
+                        f"({total_prompt_tokens + total_eval_tokens} tokens used)."
+                    )
+                    return _finalize_answer(stop_budget, status="budget_exceeded")
+
                 steps_used = step
                 profile_name: ProfileName = "recovery" if in_recovery else "tool_call"
                 reply = self._call_model(
@@ -698,12 +775,13 @@ class Orchestrator:
                     goal=goal,
                 )
 
-                if isinstance(self.client, OllamaClient) and self.client.last_metrics is not None:
-                    m = self.client.last_metrics
-                    total_prompt_tokens += m.prompt_tokens
-                    total_eval_tokens += m.eval_tokens
-                    if m.tokens_per_sec > 0:
-                        last_tps = m.tokens_per_sec
+                metrics_dict = self.provider.last_metrics_dict() if self.provider is not None else None
+                if metrics_dict:
+                    total_prompt_tokens += int(metrics_dict.get("prompt_tokens") or 0)
+                    total_eval_tokens += int(metrics_dict.get("eval_tokens") or 0)
+                    tps = float(metrics_dict.get("tokens_per_sec") or 0.0)
+                    if tps > 0:
+                        last_tps = tps
 
                 tool_calls = reply.get("tool_calls") or []
                 if not tool_calls:
@@ -777,8 +855,7 @@ class Orchestrator:
                         self.session_state.record_tool_outcome(name, raw_args, outcome)
                         if outcome.get("ok"):
                             consecutive_loop_blocks = 0
-                            if outcome.get("verified"):
-                                verified_actions += 1
+                            _count_outcome(outcome, name)
                             ver_tag = " [verified]" if outcome.get("verified") else ""
                             completed_summaries.append(f"{name}{ver_tag}")
                             _advance_plan_progress(True, bool(outcome.get("verified")))
@@ -865,8 +942,7 @@ class Orchestrator:
                                 tools = self.registry.to_ollama_tools(routed_names)
 
                         if outcome.get("ok"):
-                            if outcome.get("verified"):
-                                verified_actions += 1
+                            _count_outcome(outcome, name)
                             ver_tag = " [verified]" if outcome.get("verified") else ""
                             completed_summaries.append(f"{name}{ver_tag}")
                             _advance_plan_progress(True, bool(outcome.get("verified")))
@@ -913,6 +989,7 @@ class Orchestrator:
                             ok=bool(outcome.get("ok")),
                             result=redacted_for_log.get("result", redacted_for_log.get("error")),
                             duration_ms=int(outcome.get("duration_ms", 0)),
+                            receipt=outcome.get("receipt") if isinstance(outcome.get("receipt"), dict) else None,
                         )
 
                     compact_payload = compact_tool_outcome(redacted_for_log)
@@ -1008,7 +1085,10 @@ class Orchestrator:
                     tools_total=total_tools,
                 )
             self._emit({"type": "error", "error": self.redactor.redact_text(str(exc))})
+            _finish_trace("failed", str(exc), {"steps": steps_used})
             raise
         finally:
+            if self._active_trace is trace:
+                self._active_trace = None
             if self.handoff is not None and not self.handoff.is_cancelled():
                 self.handoff.end_agent_control()

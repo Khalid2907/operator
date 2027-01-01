@@ -98,10 +98,19 @@ class ApprovalBridge(QObject):
         super().__init__()
         self._event = threading.Event()
         self._decision = False
+        self.permissions: PermissionChecker | None = None
+        self.last_request: dict[str, Any] = {}
 
     def request_from_worker(self, tool_name: str, arguments: dict[str, Any]) -> bool:
         self._event.clear()
         self._decision = False
+        req: dict[str, Any] = {}
+        if self.permissions is not None:
+            try:
+                req = self.permissions.active_approval_request()
+            except Exception:
+                req = {}
+        self.last_request = req
         args_json = json.dumps(arguments, indent=2, ensure_ascii=False)
         self.approval_requested.emit(tool_name, args_json)
         self._event.wait()
@@ -421,6 +430,7 @@ class RivoMainWindow(QMainWindow):
             approval_handler=self.approval_bridge.request_from_worker,
             mode=self._approval_mode,
         )
+        self.approval_bridge.permissions = permissions
         self._rt = build_runtime(
             model=model,
             base_url=base_url,
@@ -1160,7 +1170,23 @@ class RivoMainWindow(QMainWindow):
             except Exception:
                 pass
 
-        self.approval_banner.show_request(tool_name, summary)
+        req = getattr(self.approval_bridge, "last_request", {}) or {}
+        preview = req.get("preview") or {}
+        digest = str(req.get("digest") or "")
+        reason = str(req.get("reason") or "")
+        if preview:
+            lines = [summary] if summary != args_json and summary.strip() else []
+            for key, value in preview.items():
+                if isinstance(value, (dict, list)):
+                    val_text = json.dumps(value, ensure_ascii=False, default=str)
+                else:
+                    val_text = str(value)
+                lines.append(f"{key}: {val_text}")
+            summary = "\n".join(lines) if lines else summary
+        if digest:
+            summary = f"{summary}\nApproval ID: {digest}" + (f" · {reason}" if reason else "")
+        allow_trust = "capability:" not in reason
+        self.approval_banner.show_request(tool_name, summary, allow_trust=allow_trust)
         self.activity_panel.set_status("waiting_approval", "Waiting Approval")
         self.tasks_view.set_active_task_state(status="waiting_approval", step_text=f"Waiting approval: {tool_name}")
         self._set_voice_visual_state("approval", f"Allow {tool_name}?")

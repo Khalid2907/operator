@@ -111,20 +111,6 @@ def build_runtime(
     navigation = NavigationController(initial_mode="background")
     handoff.set_navigation_controller(navigation)
 
-    def _forward_navigation(change: Any) -> None:
-        if on_event is not None:
-            on_event(
-                {
-                    "type": "navigation_mode_changed",
-                    "prev_mode": change.prev_mode,
-                    "new_mode": change.new_mode,
-                    "reason": change.reason,
-                    "generation": change.generation,
-                }
-            )
-
-    navigation.subscribe(_forward_navigation)
-
     def _forward_overlay(ev: dict[str, Any]) -> None:
         if on_event is not None:
             on_event(ev)
@@ -147,6 +133,7 @@ def build_runtime(
         fs_index=fs_index,
         scope=file_scope,
         handoff=handoff,
+        navigation=navigation,
         on_overlay=_forward_overlay,
     )
     register_memory_tools(registry, memory)

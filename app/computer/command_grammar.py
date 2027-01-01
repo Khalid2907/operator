@@ -33,6 +33,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from app.computer.controllers import DesktopController
@@ -80,6 +81,30 @@ STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 COORD_VERBS = {"move", "click", "double", "drag", "scroll", "inspect", "point_at",
                "circle", "arrow", "highlight", "copy"}
 RECT_VERBS = {"inspect", "highlight", "copy"}
+
+
+def _copy_image_to_macos_clipboard(path: Path) -> tuple[bool, str]:
+    """Put a captured PNG region on the macOS clipboard; fail honestly off-macOS."""
+    if not path.is_file():
+        return False, "Captured image file does not exist."
+    script = (
+        'set the clipboard to (read (POSIX file '
+        + repr(str(path))
+        + ') as «class PNGf»)'
+    )
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"Clipboard copy failed: {exc}"
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "osascript failed").strip()
+        return False, f"Clipboard copy failed: {detail[:200]}"
+    return True, f"Copied PNG region ({path.stat().st_size} bytes) to macOS clipboard."
 
 
 def grid_to_px(value: int, size: int) -> int:
@@ -630,12 +655,31 @@ class CommandExecutor:
         desktop: DesktopController,
         perception: PerceptionEngine | None = None,
         navigation: NavigationController | None = None,
+        clipboard_writer: Callable[[Path], tuple[bool, str]] | None = None,
     ) -> None:
         self.desktop = desktop
         self.perception = perception
         self.navigation = navigation
+        self._clipboard_writer = clipboard_writer or _copy_image_to_macos_clipboard
         self._last_frame: tuple[int, int] | None = None
         self._element_table: dict[int, dict[str, Any]] = {}
+
+    def _copy_region(self, region: dict[str, int], *, dry_run: bool) -> dict[str, Any]:
+        if dry_run:
+            return {"ok": True, "verb": "copy", "dry_run": True, "region": region, "mode_reason": "Dry-run: planned but not posted."}
+        if self.perception is None:
+            return {"ok": False, "verb": "copy", "error": "No perception engine attached for region capture.", "error_type": "clipboard_unavailable"}
+        shot = self.perception.capture_screen(
+            filename=f"clipboard_region_{int(time.time() * 1000)}.png",
+            region=(region["x"], region["y"], region["w"], region["h"]),
+        )
+        path = Path(str(shot.get("saved_path", "")))
+        if not path.is_file():
+            return {"ok": False, "verb": "copy", "error": "Region capture did not produce an image file.", "error_type": "clipboard_unavailable"}
+        ok, detail = self._clipboard_writer(path.resolve())
+        if not ok:
+            return {"ok": False, "verb": "copy", "region": region, "error": detail, "error_type": "clipboard_unavailable"}
+        return {"ok": True, "verb": "copy", "region": region, "method": "screencapture+osascript", "evidence": detail}
 
     def set_frame_size(self, width: int, height: int) -> None:
         self._last_frame = (int(width), int(height))
@@ -664,6 +708,19 @@ class CommandExecutor:
 
         allowed, mode_reason = self._check_mode(cmd)
         dispatch_start = time.perf_counter()
+        if not allowed:
+            clocks.dispatch_ms = 0.0
+            clocks.feedback_ms = 0.0
+            return {
+                "ok": False,
+                "verb": cmd.verb,
+                "raw": cmd.raw,
+                "error": mode_reason,
+                "error_type": "mode_refused",
+                "clocks": clocks.as_dict(),
+                "total_ms": clocks.total_ms(),
+                "mode_reason": mode_reason,
+            }
         try:
             result = self._run(cmd, clocks, mode_reason)
         except Exception as exc:  # noqa: BLE001
@@ -760,7 +817,8 @@ class CommandExecutor:
             return {"ok": True, "verb": "inspect", "region": {"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}}
 
         if verb == "copy":
-            return {"ok": True, "verb": "copy", "region": {"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}, "note": "clipboard copy not wired to a backend"}
+            dry_run = bool(self.navigation is not None and self.navigation.is_dry_run())
+            return self._copy_region({"x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}, dry_run=dry_run)
 
         if verb in {"say", "done", "note"}:
             return {"ok": True, "verb": verb, "text": a.get("text", "")}

@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from app.agent.receipts import build_receipt
+from app.security.capabilities import build_preview, infer_capabilities
 from app.security.permissions import PermissionCategory, PermissionChecker, RiskLevel
 
 VerifierFn = Callable[[dict[str, Any], Any], dict[str, Any]]
@@ -26,6 +28,28 @@ _ARG_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+CONSEQUENTIAL_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "ui_control",
+        "app_launch",
+        "browser_control",
+        "filesystem_write",
+        "filesystem_delete",
+        "downloads",
+        "clipboard",
+        "external_send",
+        "external_submit",
+        "purchase",
+        "destructive",
+        "sensitive_upload",
+        "credential_access",
+        "system_config",
+        "shell_execution",
+        "financial",
+    }
+)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -37,6 +61,20 @@ class ToolSpec:
     verifier: VerifierFn | None = None
     timeout_seconds: float = 45.0
     read_only: bool = False
+    capabilities: tuple[str, ...] = ()
+    verification_required: bool | None = None
+    approval_preview: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+    def requires_verification(self, capabilities: Iterable[str] | None = None) -> bool:
+        """Whether this tool can cause a consequential effect needing evidence."""
+        if self.verification_required is not None:
+            return self.verification_required
+        if self.verifier is not None:
+            return True
+        if self.risk_level == "approval_required":
+            return True
+        caps = set(capabilities) if capabilities is not None else set(self.capabilities)
+        return bool(caps & CONSEQUENTIAL_CAPABILITIES)
 
 
 def classify_error(exc: BaseException) -> str:
@@ -254,6 +292,26 @@ class ToolRegistry:
         turn_tainted: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        """Execute a tool and attach a standard ActionReceipt to the outcome."""
+        outcome = self._execute_inner(
+            name,
+            raw_args,
+            permissions,
+            turn_tainted=turn_tainted,
+            cancel_event=cancel_event,
+        )
+        outcome["receipt"] = build_receipt(name, raw_args or {}, outcome)
+        return outcome
+
+    def _execute_inner(
+        self,
+        name: str,
+        raw_args: dict[str, Any] | None,
+        permissions: PermissionChecker,
+        *,
+        turn_tainted: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
         """Validate arguments, enforce permissions, run tool under timeout, verify, and time execution."""
         started = time.perf_counter()
 
@@ -264,6 +322,9 @@ class ToolRegistry:
         if spec is None:
             return {
                 "ok": False,
+                "executed": False,
+                "verified": False,
+                "verification_required": False,
                 "error": f"Unknown tool: '{name}'. Use discover_tools to find valid tool names.",
                 "error_type": "unknown_tool",
                 "risk_level": None,
@@ -277,6 +338,9 @@ class ToolRegistry:
         except ValidationError as exc:
             return {
                 "ok": False,
+                "executed": False,
+                "verified": False,
+                "verification_required": spec.requires_verification(),
                 "error": _format_validation_error(name, exc, spec.args_model),
                 "error_type": "invalid_arguments",
                 "risk_level": spec.risk_level,
@@ -285,22 +349,45 @@ class ToolRegistry:
             }
 
         clean_args = validated.model_dump()
+        caps = spec.capabilities or infer_capabilities(
+            spec.name, clean_args, spec.permission_category, read_only=spec.read_only
+        )
+        requires_verification = spec.requires_verification(caps)
+        preview: dict[str, Any] = {}
+        if spec.approval_preview is not None:
+            try:
+                preview = dict(spec.approval_preview(clean_args) or {})
+            except Exception as exc:  # preview failure must never hide the action risk
+                preview = {"preview_error": str(exc)}
+        else:
+            try:
+                preview = build_preview(spec.name, clean_args)
+            except Exception:
+                preview = {}
         perm = permissions.check(
             spec.name,
             spec.risk_level,
             clean_args,
             category=spec.permission_category,
             turn_tainted=turn_tainted,
+            capabilities=caps,
+            preview=preview,
         )
 
         if not perm.allowed:
             return {
                 "ok": False,
+                "executed": False,
+                "verified": False,
+                "verification_required": requires_verification,
                 "error": f"Permission denied for tool '{name}': {perm.reason}",
                 "error_type": "permission_denied",
                 "risk_level": spec.risk_level,
                 "permission_category": spec.permission_category,
                 "decision": perm.decision,
+                "capabilities": list(caps),
+                "approval_digest": perm.approval_digest,
+                "preview": perm.preview,
                 "duration_ms": _elapsed_ms(),
             }
 
@@ -313,28 +400,59 @@ class ToolRegistry:
             )
             outcome: dict[str, Any] = {
                 "ok": True,
+                "executed": True,
                 "result": result,
                 "risk_level": spec.risk_level,
                 "permission_category": spec.permission_category,
                 "decision": perm.decision,
+                "capabilities": list(caps),
+                "approval_digest": perm.approval_digest,
+                "preview": perm.preview,
+                "verification_required": requires_verification,
                 "duration_ms": _elapsed_ms(),
             }
             if spec.verifier is not None:
                 ver = spec.verifier(clean_args, result)
                 outcome["verification"] = ver
-                outcome["verified"] = bool(ver.get("verified", True))
+                outcome["verified"] = bool(ver.get("verified", False))
+                outcome["evidence"] = ver.get("evidence", "verifier provided no evidence")
                 if not outcome["verified"]:
-                    outcome["verification_warning"] = str(ver.get("evidence", "Post-action verification failed."))
+                    outcome["verification_warning"] = str(
+                        ver.get("evidence", "Post-action verification failed.")
+                    )
             elif isinstance(result, dict) and "verified" in result:
                 outcome["verified"] = bool(result["verified"])
+                outcome["evidence"] = result.get("evidence", result.get("verification", "tool reported verification"))
+            elif requires_verification:
+                # Consequential action with no built-in verifier: never fabricate success.
+                outcome["verified"] = False
+                outcome["evidence"] = "no postcondition verifier supplied for consequential action"
+                outcome["verification_warning"] = (
+                    "Action dispatched, but no verification evidence was produced."
+                )
+            else:
+                # Read-only observation tools: the returned payload is the evidence.
+                outcome["verified"] = True
+                outcome["evidence"] = "result returned by tool"
+            if isinstance(result, dict):
+                # Preserve the tool's own honesty signal: a handler explicitly reporting
+                # verified=False cannot be overridden by registry inference.
+                if result.get("verified") is False:
+                    outcome["verified"] = False
             return outcome
         except Exception as exc:
             return {
                 "ok": False,
+                "executed": False,
+                "verified": False,
+                "verification_required": requires_verification,
                 "error": f"Tool '{name}' failed: {exc}",
                 "error_type": classify_error(exc),
                 "risk_level": spec.risk_level,
                 "permission_category": spec.permission_category,
                 "decision": perm.decision,
+                "capabilities": list(caps),
+                "approval_digest": perm.approval_digest,
+                "preview": perm.preview,
                 "duration_ms": _elapsed_ms(),
             }

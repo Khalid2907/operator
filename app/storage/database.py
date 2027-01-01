@@ -65,11 +65,18 @@ class TaskStore:
                 ok INTEGER NOT NULL,
                 result_json TEXT NOT NULL,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                receipt_json TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
             )
             """
         )
+        tool_event_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(tool_events)").fetchall()
+        }
+        if "receipt_json" not in tool_event_cols:
+            self._conn.execute("ALTER TABLE tool_events ADD COLUMN receipt_json TEXT")
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS task_checkpoints (
@@ -141,14 +148,15 @@ class TaskStore:
         ok: bool,
         result: Any,
         duration_ms: int,
+        receipt: dict[str, Any] | None = None,
     ) -> None:
         self._conn.execute(
             """
             INSERT INTO tool_events (
                 task_id, step_number, tool_name, arguments_json,
-                risk_level, decision, ok, result_json, duration_ms, created_at
+                risk_level, decision, ok, result_json, duration_ms, receipt_json, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -160,6 +168,7 @@ class TaskStore:
                 1 if ok else 0,
                 json.dumps(result, ensure_ascii=False, default=str),
                 duration_ms,
+                json.dumps(receipt, ensure_ascii=False, default=str) if receipt is not None else None,
                 _utc_now_iso(),
             ),
         )

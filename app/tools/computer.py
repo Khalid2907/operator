@@ -1,3 +1,4 @@
+import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -250,6 +251,7 @@ def register_computer_tools(
     fs_index: FilesystemIndex,
     scope: FileScope | None = None,
     handoff: HandoffController | None = None,
+    navigation: NavigationController | None = None,
     on_overlay: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Register Rivo's computer-use perception, SkyDive handoff/overlay, browser, and index tools."""
@@ -259,23 +261,42 @@ def register_computer_tools(
 
     # Freefall-style navigation mode (Dry-run / Background / Drive / Guide) gates
     # every mutating computer-use action, and the grammar executor runs command lines.
-    navigation = NavigationController(initial_mode="background")
-    if handoff is not None:
-        handoff.set_navigation_controller(navigation)
+    # Always reuse the runtime's single controller when provided so event listeners and
+    # handoff state share one source of truth.
+    if navigation is None:
+        navigation = NavigationController(initial_mode="background")
+        if handoff is not None:
+            handoff.set_navigation_controller(navigation)
 
-    def _forward_navigation(change: Any) -> None:
+        def _forward_navigation(change: Any) -> None:
+            if on_overlay is not None:
+                on_overlay(
+                    {
+                        "type": "navigation_mode_changed",
+                        "prev_mode": change.prev_mode,
+                        "new_mode": change.new_mode,
+                        "reason": change.reason,
+                        "generation": change.generation,
+                    }
+                )
+
+        navigation.subscribe(_forward_navigation)
+    else:
+        if handoff is not None:
+            handoff.set_navigation_controller(navigation)
         if on_overlay is not None:
-            on_overlay(
-                {
-                    "type": "navigation_mode_changed",
-                    "prev_mode": change.prev_mode,
-                    "new_mode": change.new_mode,
-                    "reason": change.reason,
-                    "generation": change.generation,
-                }
-            )
+            def _forward_shared_navigation(change: Any) -> None:
+                on_overlay(
+                    {
+                        "type": "navigation_mode_changed",
+                        "prev_mode": change.prev_mode,
+                        "new_mode": change.new_mode,
+                        "reason": change.reason,
+                        "generation": change.generation,
+                    }
+                )
 
-    navigation.subscribe(_forward_navigation)
+            navigation.subscribe(_forward_shared_navigation)
     grammar = CommandExecutor(desktop=desktop, perception=perception, navigation=navigation)
 
     def _emit_overlay(
