@@ -73,6 +73,7 @@ class VoicePreferencesStore:
         "speaker_verification_threshold": 0.72,
         # Core TTS / STT / UI settings
         "tts_enabled": True,
+        "speak_replies": False,   # speak assistant replies aloud (off by default, like Freefall)
         "hands_free": True,
         "locale": "en-US",
         "voice": "Samantha",

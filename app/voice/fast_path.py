@@ -32,6 +32,23 @@ _DATE_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Instant scroll: "scroll down", "scroll up 5", "scroll down a page", "page up/down".
+_SCROLL_RE = re.compile(
+    r"^(?:scroll|move|go)\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:notches?|times?|lines?))?)?$", re.IGNORECASE
+)
+_PAGE_SCROLL_RE = re.compile(
+    r"^(?:scroll|move|go)\s+(up|down)\s+(?:(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)?(page|screen)s?$",
+    re.IGNORECASE,
+)
+_PAGE_KEY_RE = re.compile(r"^page\s+(up|down)$", re.IGNORECASE)
+
+# Instant tab / zoom shortcuts (browser-only chords where it matters).
+_TAB_RE = re.compile(r"^(?:next|previous|prev)\s+tab$", re.IGNORECASE)
+_ZOOM_RE = re.compile(r"^zoom\s+(in|out)$", re.IGNORECASE)
+
+# Instant type: type "quoted text".
+_TYPE_RE = re.compile(r'^type\s+"([^"]{1,2000})"\s*$', re.IGNORECASE)
+
 # Unambiguous handoff / permission readiness checks ONLY (no concrete app/click target yet).
 _HANDOFF_READINESS_RE = re.compile(
     r"^(?:(?:ok(?:ay)?|hey\s+rivo|please|bro|يلا)[,\s]+)*"
@@ -234,5 +251,80 @@ def try_instant_command(
             except Exception:
                 # Fall back cleanly to full Orchestrator if launch/focus failed
                 return None
+
+    # --- Instant scroll (Freefall instant command grammar) -----------------
+    m = _SCROLL_RE.match(cleaned)
+    if m and desktop is not None:
+        sign = 1 if m.group(1).lower() == "down" else -1
+        notches = int(m.group(2)) if m.group(2) else 3
+        if not 1 <= notches <= 30:
+            return None
+        # Scroll at the current pointer (DesktopController.scroll with no x/y).
+        res = desktop.scroll(dx=0, dy=sign * notches * 40)
+        return {
+            "action": "instant_scroll",
+            "answer": f"Scrolled {'down' if sign > 0 else 'up'} {notches} notch(es).",
+            "details": {"direction": "down" if sign > 0 else "up", "notches": notches, **res},
+        }
+
+    m = _PAGE_SCROLL_RE.match(cleaned)
+    if m and desktop is not None:
+        sign = 1 if m.group(1).lower() == "down" else -1
+        word = m.group(2) or m.group(3) or "1"
+        pages = {"a": 1, "one": 1}.get(word, int(word) if word.isdigit() else 1)
+        if not 1 <= pages <= 10:
+            return None
+        dy = sign * 500 * pages
+        res = desktop.scroll(dx=0, dy=dy)
+        return {
+            "action": "instant_scroll_page",
+            "answer": f"Scrolled {'down' if sign > 0 else 'up'} {pages} page(s).",
+            "details": {"direction": "down" if sign > 0 else "up", "pages": pages, **res},
+        }
+
+    m = _PAGE_KEY_RE.match(cleaned)
+    if m and desktop is not None:
+        sign = 1 if m.group(1).lower() == "down" else -1
+        res = desktop.scroll(dx=0, dy=sign * 500)
+        return {
+            "action": "instant_scroll_page",
+            "answer": f"Scrolled {'down' if sign > 0 else 'up'} one page.",
+            "details": {"direction": "down" if sign > 0 else "up", "pages": 1, **res},
+        }
+
+    # --- Instant tab switch --------------------------------------------------
+    m = _TAB_RE.match(cleaned)
+    if m and desktop is not None:
+        direction = cleaned.split()[0].lower()
+        keys = ("command", "tab") if direction == "next" else ("command", "shift", "tab")
+        res = desktop.press_key(keys[-1], modifiers=list(keys[:-1]))
+        return {
+            "action": "instant_switch_tab",
+            "answer": f"Switched to the {'next' if direction == 'next' else 'previous'} tab.",
+            "details": {"direction": direction, "keys": list(keys), **res},
+        }
+
+    # --- Instant zoom --------------------------------------------------------
+    m = _ZOOM_RE.match(cleaned)
+    if m and desktop is not None:
+        zoom_in = m.group(1).lower() == "in"
+        keys = ("command", "=") if zoom_in else ("command", "-")
+        res = desktop.press_key(keys[-1], modifiers=list(keys[:-1]))
+        return {
+            "action": "instant_zoom",
+            "answer": f"Zoomed {'in' if zoom_in else 'out'}.",
+            "details": {"zoom": "in" if zoom_in else "out", "keys": list(keys), **res},
+        }
+
+    # --- Instant type --------------------------------------------------------
+    m = _TYPE_RE.match(cleaned)
+    if m and desktop is not None:
+        text = m.group(1)
+        res = desktop.type_text(text)
+        return {
+            "action": "instant_type",
+            "answer": f"Typed {len(text)} character(s).",
+            "details": {"chars": len(text), **res},
+        }
 
     return None

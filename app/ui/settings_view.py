@@ -381,6 +381,9 @@ class SettingsView(QWidget):
         self.tts_cb = QCheckBox("Speak Rivo responses aloud (auto-selects English or Arabic voice)")
         self.tts_cb.setChecked(bool(self._prefs.get("tts_enabled", True)))
 
+        self.speak_replies_cb = QCheckBox("Speak assistant replies aloud (off by default; replies still appear on screen)")
+        self.speak_replies_cb.setChecked(bool(self._prefs.get("speak_replies", False)))
+
         self.locale_combo = QComboBox()
         self.locale_combo.setEditable(True)
         self.locale_combo.addItems(["en-US", "en-GB", "ar-EG", "ar-SA"])
@@ -414,6 +417,7 @@ class SettingsView(QWidget):
         form.addRow("Hidden Wake Guard:", self.bg_wake_only_cb)
         form.addRow("Auto-Send:", self.hands_free_cb)
         form.addRow("Text-to-Speech:", self.tts_cb)
+        form.addRow("Speak Replies:", self.speak_replies_cb)
         form.addRow("Streaming Locale:", self.locale_combo)
         form.addRow("TTS Voice:", self.voice_combo)
         form.addRow("Speaking Speed:", self.rate_spin)
@@ -688,6 +692,7 @@ class SettingsView(QWidget):
                 "require_wake_prefix": (wsens == "strict") or self.wake_prefix_cb.isChecked(),
                 "hands_free": self.hands_free_cb.isChecked(),
                 "tts_enabled": self.tts_cb.isChecked(),
+                "speak_replies": self.speak_replies_cb.isChecked(),
                 "locale": self.locale_combo.currentText().strip() or "en-US",
                 "voice": self.voice_combo.currentText(),
                 "rate_wpm": self.rate_spin.value(),
