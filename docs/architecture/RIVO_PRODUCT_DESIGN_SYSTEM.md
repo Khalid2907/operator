@@ -1,6 +1,6 @@
 # RIVO Product Design System & Desktop UI
 
-**Modules:** `app/ui/theme.py`, `app/ui/components.py`, `app/ui/window.py`, `app/ui/sidebar.py`, `app/ui/activity_panel.py`, `app/ui/tasks_view.py`, `app/ui/computer_view.py`, `app/ui/files_view.py`, `app/ui/integrations_view.py`, `app/ui/settings_view.py`, `app/ui/voice_hud.py`, `app/ui/screen_overlay.py`, `app/ui/markdown_render.py`  
+**Modules:** `app/ui/theme.py`, `app/ui/components.py`, `app/ui/window.py`, `app/ui/workers.py`, `app/ui/sidebar.py`, `app/ui/activity_panel.py`, `app/ui/views/{tasks_view,computer_view,files_view,integrations_view,settings_view}.py`, `app/ui/voice_hud.py`, `app/ui/screen_overlay.py`, `app/ui/markdown_render.py`  
 **Tests:** `tests/test_ui_transformation.py`, `tests/test_ui_redesign.py`, `tests/test_ui_markdown.py`
 
 ---

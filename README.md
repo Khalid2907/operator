@@ -14,7 +14,7 @@ Closed-loop Computer Use Engine · Durable TaskGraph & Idempotent Resume · Veri
 [![Swift Native](https://img.shields.io/badge/Swift-AX%20%C2%B7%20Vision%20%C2%B7%20Speech-F05138?logo=swift&logoColor=white)](https://github.com/Khalid2907/rivo)
 [![Ollama Qwen 3.5](https://img.shields.io/badge/Ollama-Qwen%203.5%20(2B%2F4B%2F9B)-111827)](https://ollama.com)
 [![Tests](https://img.shields.io/badge/Tests-223%20passing-10B981)](tests/)
-[![Tools](https://img.shields.io/badge/Tools-92%20routed-3B82F6)](docs/RIVO_MASTER_ARCHITECTURE.md)
+[![Tools](https://img.shields.io/badge/Tools-92%20routed-3B82F6)](docs/architecture/RIVO_MASTER_ARCHITECTURE.md)
 [![Local First](https://img.shields.io/badge/Privacy-Local%20First-6366F1)](#security--privacy-by-design)
 
 </div>
@@ -97,7 +97,7 @@ All measurements recorded locally on **Apple MacBook Air M5 (16 GB unified RAM, 
 | **Single-Turn Inference Latency** | **`4.31×` faster** (`6,760 ms → 1,570 ms`) | On `qwen3.5:4b` with `repeat_penalty=1.0` |
 | **Zero-LLM Fast-Path Latency** | **`~50–200 ms`** (`0` tokens) | Time/date, permission readiness check, single-app focus |
 | **Offline Automated Test Suite** | **`223 / 223` passing** (`~14.5 s`) | Core, computer-use engine, Gmail/Calendar OAuth, durable task graph, voice coordinator, memory, UI, final acceptance |
-| **Offline Peak RSS (Runtime + Bench)** | **`66.83 MB`** (`29.84 ms` warm startup) | Reproducible via `scripts/benchmark_transformation.py` |
+| **Offline Peak RSS (Runtime + Bench)** | **`66.83 MB`** (`29.84 ms` warm startup) | Reproducible via `scripts/eval/benchmark_transformation.py` |
 
 ---
 
@@ -209,7 +209,7 @@ Click **Grant AX+Screen** in Rivo's header (or open System Settings manually) an
 QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/ -q
 
 # Reproducible deterministic transformation benchmark
-.venv/bin/python scripts/benchmark_transformation.py --out docs/benchmarks/transformation_benchmark.json
+.venv/bin/python scripts/eval/benchmark_transformation.py --out docs/benchmarks/transformation_benchmark.json
 
 # Bytecode compile check
 .venv/bin/python -m compileall -q app tests scripts
@@ -223,7 +223,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/ -q
 rivo/
 ├── app/
 │   ├── agent/         # Orchestrator, TaskGraph runtime, ActionReceipt, TraceRecorder, Planner, MemoryManager
-│   ├── computer/      # ComputerUseEngine, CompatibilityRegistry, Native Swift helper, Perception, CDP, Handoff
+│   ├── computer/      # ComputerUseEngine, CompatibilityRegistry, NativeBridge, Perception, CDP, Handoff
 │   ├── fs/            # Scoped FileScope, Classifier, Organizer, SHA-256 Transactions & Rollback
 │   ├── integrations/  # Google OAuth 2.0 PKCE loopback, 0600 CredentialStore, Gmail REST v1, Calendar REST v3
 │   ├── llm/           # ModelProvider/OllamaProvider, RAM-aware ModelRouter, Profiles, Schemas
@@ -234,25 +234,32 @@ rivo/
 │   ├── skills/        # Progressive-disclosure SKILL.md loader + read_skill tool
 │   ├── storage/       # SQLite TaskStore (tasks, task_steps, tool_events, side_effect_ledger, task_traces, conversations)
 │   ├── tools/         # ToolRegistry (cached schemas + timeouts), ToolRouter & 92 tool registrations
-│   ├── ui/            # PySide6 Desktop Control Center, IntegrationsView, Structured Approval Banner, HUD & Overlay
+│   ├── ui/            # PySide6 Desktop Shell, Theme, Components, HUD/Overlay, Workers & views/
 │   ├── voice/         # VoiceSessionCoordinator, VoicePersonality, 11-state FSM, WakeWordDaemon, Longform, TTS
+│   ├── runtime.py     # Composition root (build_runtime / close_runtime)
 │   └── main.py        # Unified CLI, --ui, --hud & --background entry point
+├── native/macos/      # Native Swift bridges (rivo_computer, macos_speech, macos_launcher) & Rivo.entitlements
 ├── assets/brand/      # Master vector SVGs (mark, app tile, light/dark wordmarks) & compiled Rivo.icns
 ├── skills/            # Bundled progressive SKILL.md playbooks
-├── scripts/           # Benchmarks, app builder, persistent local code signing, Git privacy hooks, personal voice trainer
-├── tests/             # 223 automated tests including Phase 1–9 & end-to-end final acceptance
-└── docs/              # Architecture, security, integration, voice, UI, benchmark & limitation deliverables
+├── scripts/           # App installer, Git privacy guard/hooks, eval/, macos/ & maintenance/ utilities
+├── tests/             # Automated unit, UI, integration & end-to-end acceptance tests
+├── docs/              # Organized into architecture/, audits/, benchmarks/ & archive/
+├── pyproject.toml     # Project metadata, Pytest & Ruff configuration
+├── pyrightconfig.json # Pyright & Pyrefly type-checking configuration
+└── requirements.txt   # Pinned Python dependencies
 ```
 
 ---
 
 ## Engineering & Transformation Documentation
 
-- **[Master Architecture](docs/RIVO_MASTER_ARCHITECTURE.md)** & **[Implementation Log](docs/RIVO_IMPLEMENTATION_LOG.md)**
-- **[Computer Use Engine](docs/RIVO_COMPUTER_USE_ENGINE.md)** & **[Browser Automation](docs/RIVO_BROWSER_AUTOMATION.md)**
-- **[Agent Orchestration](docs/RIVO_AGENT_ORCHESTRATION.md)** & **[Model Routing](docs/RIVO_MODEL_ROUTING.md)**
-- **[Email & Calendar Integration](docs/RIVO_EMAIL_INTEGRATION.md)** & **[Voice Architecture](docs/RIVO_VOICE_ARCHITECTURE.md)**
-- **[Memory Integration](docs/RIVO_MEMORY_INTEGRATION.md)** & **[Product Design System](docs/RIVO_PRODUCT_DESIGN_SYSTEM.md)**
-- **[Security & Permissions](docs/RIVO_SECURITY_AND_PERMISSIONS.md)** & **[Known Limitations](docs/RIVO_KNOWN_LIMITATIONS.md)**
-- **[Performance Report](docs/RIVO_PERFORMANCE_REPORT.md)** & **[Benchmark Report](docs/RIVO_BENCHMARK_REPORT.md)**
-- **[System Audit](docs/RIVO_SYSTEM_AUDIT.md)**, **[Reference Research](docs/RIVO_REFERENCE_RESEARCH.md)**, **[Architecture Assessment](docs/RIVO_ARCHITECTURE_ASSESSMENT.md)**, **[Technology Decisions](docs/RIVO_TECHNOLOGY_DECISIONS.md)** & **[Roadmap](docs/RIVO_TRANSFORMATION_ROADMAP.md)**
+See [docs/README.md](docs/README.md) for the full documentation index:
+
+- **[Master Architecture](docs/architecture/RIVO_MASTER_ARCHITECTURE.md)** & **[Implementation Log](docs/audits/RIVO_IMPLEMENTATION_LOG.md)**
+- **[Computer Use Engine](docs/architecture/RIVO_COMPUTER_USE_ENGINE.md)** & **[Browser Automation](docs/architecture/RIVO_BROWSER_AUTOMATION.md)**
+- **[Agent Orchestration](docs/architecture/RIVO_AGENT_ORCHESTRATION.md)** & **[Model Routing](docs/architecture/RIVO_MODEL_ROUTING.md)**
+- **[Email & Calendar Integration](docs/architecture/RIVO_EMAIL_INTEGRATION.md)** & **[Voice Architecture](docs/architecture/RIVO_VOICE_ARCHITECTURE.md)**
+- **[Memory Integration](docs/architecture/RIVO_MEMORY_INTEGRATION.md)** & **[Product Design System](docs/architecture/RIVO_PRODUCT_DESIGN_SYSTEM.md)**
+- **[Security & Permissions](docs/architecture/RIVO_SECURITY_AND_PERMISSIONS.md)** & **[Known Limitations](docs/audits/RIVO_KNOWN_LIMITATIONS.md)**
+- **[Performance Report](docs/benchmarks/RIVO_PERFORMANCE_REPORT.md)** & **[Benchmark Report](docs/benchmarks/RIVO_BENCHMARK_REPORT.md)**
+- **[System Audit](docs/audits/RIVO_SYSTEM_AUDIT.md)**, **[Reference Research](docs/audits/RIVO_REFERENCE_RESEARCH.md)**, **[Architecture Assessment](docs/audits/RIVO_ARCHITECTURE_ASSESSMENT.md)**, **[Technology Decisions](docs/audits/RIVO_TECHNOLOGY_DECISIONS.md)** & **[Roadmap](docs/audits/RIVO_TRANSFORMATION_ROADMAP.md)**
