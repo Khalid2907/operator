@@ -1,0 +1,42 @@
+{
+  "timestamp_utc": "2027-01-01T18:03:36.079597+00:00",
+  "host": {
+    "platform": "macOS-27.3.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.10"
+  },
+  "runtime_and_routing": {
+    "mode": "deterministic_offline",
+    "build_runtime_cold_ms": 89.88,
+    "build_runtime_warm_ms": 29.84,
+    "total_registered_tools": 92,
+    "full_schema_bytes": 44265,
+    "avg_routed_tools": 14.0,
+    "avg_routed_schema_bytes": 7373,
+    "schema_reduction_pct": 83.3,
+    "median_route_ms": 0.021
+  },
+  "task_runtime_sqlite": {
+    "mode": "deterministic_offline",
+    "iterations": 15,
+    "median_full_task_persist_ms": 0.864,
+    "metrics_summary_task_count": 15
+  },
+  "memory_retrieval": {
+    "mode": "deterministic_offline",
+    "corpus_records": 40,
+    "hits_returned": 6,
+    "median_retrieval_ms": 1.885
+  },
+  "gmail_mock_lifecycle": {
+    "mode": "deterministic_offline_mock_http",
+    "iterations": 15,
+    "median_full_email_lifecycle_ms": 1.786
+  },
+  "computer_engine_and_voice": {
+    "mode": "deterministic_offline_mock_backend",
+    "median_computer_use_cycle_ms": 0.009,
+    "median_voice_merge_and_dispatch_ms": 0.163
+  },
+  "process_peak_rss_mb": 66.83
+}

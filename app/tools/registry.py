@@ -159,6 +159,7 @@ class ToolRegistry:
 
     def __init__(self, *, max_concurrent_tools: int = 4) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self._schema_cache: dict[str, dict[str, Any]] = {}
         self._max_concurrent = max(1, max_concurrent_tools)
         self._exec_sem = threading.Semaphore(self._max_concurrent)
 
@@ -212,6 +213,7 @@ class ToolRegistry:
         if spec.name in self._tools:
             raise ValueError(f"Tool '{spec.name}' is already registered.")
         self._tools[spec.name] = spec
+        self._schema_cache.pop(spec.name, None)
 
     def list_tools(self) -> list[str]:
         return list(self._tools.keys())
@@ -219,14 +221,10 @@ class ToolRegistry:
     def get_spec(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
 
-    def to_ollama_tools(self, names: Iterable[str] | None = None) -> list[dict[str, Any]]:
-        """Convert all or a routed subset of tools to compact Ollama /api/chat tool schemas."""
-        if names is None:
-            specs = list(self._tools.values())
-        else:
-            specs = [self._tools[n] for n in names if n in self._tools]
-        return [
-            {
+    def _schema_for(self, spec: ToolSpec) -> dict[str, Any]:
+        cached = self._schema_cache.get(spec.name)
+        if cached is None:
+            cached = {
                 "type": "function",
                 "function": {
                     "name": spec.name,
@@ -234,8 +232,16 @@ class ToolRegistry:
                     "parameters": _compact_schema(spec.args_model.model_json_schema()),
                 },
             }
-            for spec in specs
-        ]
+            self._schema_cache[spec.name] = cached
+        return cached
+
+    def to_ollama_tools(self, names: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        """Convert all or a routed subset of tools to compact Ollama /api/chat tool schemas (cached)."""
+        if names is None:
+            specs = list(self._tools.values())
+        else:
+            specs = [self._tools[n] for n in names if n in self._tools]
+        return [self._schema_for(spec) for spec in specs]
 
     def can_run_parallel(self, names: list[str]) -> bool:
         """True when all calls in a batch are independent safe read-only observations."""
