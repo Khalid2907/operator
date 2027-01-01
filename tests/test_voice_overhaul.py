@@ -445,6 +445,12 @@ def test_ui_voice_11_states_and_voice_settings_panel(tmp_path: Path, monkeypatch
             win._set_voice_visual_state(state, f"State={state}")
         win.voice_bar.set_speaker_context("Session active", "ready")
         assert win.voice_bar.speaker_pill.isVisibleTo(win.voice_bar) is True
+        assert win.voice_bar.stop_listening_btn.text() == "Stop Listening"
+        win.voice_bar.stop_listening_btn.click()
+        assert win._mic_disabled_by_user is True
+        assert win.voice_bar.stop_listening_btn.text() == "Mic Off"
+        win._on_live_utterance("ignore this while microphone is disabled")
+        assert win.prompt_input.text() == ""
 
         # Open Settings -> Voice (index 2) and confirm real configurable controls exist
         win._navigate_to(5)

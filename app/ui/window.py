@@ -263,6 +263,8 @@ class RivoMainWindow(QMainWindow):
 
         self._worker: AgentWorker | None = None
         self._voice_worker: VoiceListenerWorker | None = None
+        self._mic_disabled_by_user = False
+        self._task_audio_blocked = False
         self._rt: dict[str, Any] = {}
         self._pending_approval = False
         self._pending_tool_name = ""
@@ -567,6 +569,7 @@ class RivoMainWindow(QMainWindow):
         self.voice_bar.mute_clicked.connect(self._on_mute_toggled)
         self.voice_bar.stop_speaking_clicked.connect(self._on_stop_speaking)
         self.voice_bar.cancel_task_clicked.connect(self._on_cancel_task_requested)
+        self.voice_bar.stop_listening_clicked.connect(self._on_stop_listening_clicked)
         self.voice_bar.audio_settings_clicked.connect(self._open_voice_settings)
         self.voice_bar.set_muted(not self.speaker.enabled)
         cl.addWidget(self.voice_bar)
@@ -976,6 +979,11 @@ class RivoMainWindow(QMainWindow):
         self._worker.event_emitted.connect(self._on_agent_event)
         self._worker.finished_answer.connect(self._on_agent_finished)
         self._worker.failed.connect(self._on_agent_failed)
+        self._worker.finished.connect(self._on_worker_thread_finished)
+        # The command is now fixed. Release the microphone so ambient speech cannot
+        # be interpreted as a redirect, correction, approval, or second command.
+        self._task_audio_blocked = True
+        self._pause_voice_for_work()
         self._worker.start()
 
     def _on_agent_event(self, event: dict[str, Any]) -> None:
@@ -1076,6 +1084,20 @@ class RivoMainWindow(QMainWindow):
             self.voice_fsm.transition("listening" if self.voice_session.is_active() else "idle", "Ready for follow-up")
             self._set_voice_visual_state("idle", "Ready — speak a follow-up or type a command")
             self._maybe_resume_wake_daemon()
+
+    def _on_worker_thread_finished(self) -> None:
+        # `finished_answer` is emitted just before the worker thread exits. Retry
+        # wake resumption after Qt confirms the thread is no longer running.
+        self._task_audio_blocked = False
+        self._maybe_resume_wake_daemon()
+
+    def _pause_voice_for_work(self) -> None:
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            self._voice_worker.cancel_immediately()
+        if self._wake_enabled:
+            self.wake_daemon.pause()
+        self.voice_bar.set_level(0.0)
+        self.hud.set_level(0.0)
 
     def _on_agent_failed(self, error: str) -> None:
         if self._active_assistant_msg is not None:
@@ -1294,10 +1316,18 @@ class RivoMainWindow(QMainWindow):
         self._sync_wake_indicators()
 
     def _sync_wake_indicators(self) -> None:
-        is_open = self._always_on_voice and self._wake_enabled and self.wake_daemon.mode == "open"
+        is_open = (
+            not self._mic_disabled_by_user
+            and self._always_on_voice
+            and self._wake_enabled
+            and self.wake_daemon.mode == "open"
+        )
         if is_open:
             mic_txt = "Mic: Always On"
             tray_state = "listening"
+        elif self._mic_disabled_by_user:
+            mic_txt = "Mic: Off"
+            tray_state = "off"
         elif self._wake_enabled:
             mic_txt = 'Wake: "Hey Rivo"'
             tray_state = "listening"
@@ -1320,6 +1350,9 @@ class RivoMainWindow(QMainWindow):
     def _maybe_resume_wake_daemon(self) -> None:
         if (
             self._wake_enabled
+            and not self._mic_disabled_by_user
+            and not self._task_audio_blocked
+            and (self._worker is None or not self._worker.isRunning())
             and not self.speaker.is_speaking
             and (self._voice_worker is None or not self._voice_worker.isRunning())
             and os.getenv("QT_QPA_PLATFORM") != "offscreen"
@@ -1352,12 +1385,16 @@ class RivoMainWindow(QMainWindow):
             self._set_voice_visual_state("transcribing", text)
 
     def _on_live_utterance(self, transcript: str) -> None:
+        if self._voice_input_blocked():
+            return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
             return
         self._route_spoken_command(cleaned)
 
     def _on_wake_word_triggered(self, _phrase: str, command: str, _transcript: str) -> None:
+        if self._voice_input_blocked():
+            return
         play_sound_cue("start")
         if self._always_on_voice:
             self.wake_daemon.set_mode("open")
@@ -1396,6 +1433,8 @@ class RivoMainWindow(QMainWindow):
 
     def _on_barge_in_received(self, transcript: str) -> None:
         """Real-time spoken barge-in during TTS or active execution ('Stop', 'Wait', 'استنى', 'Stop, change the plan')."""
+        if self._voice_input_blocked():
+            return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
             return
@@ -1422,6 +1461,8 @@ class RivoMainWindow(QMainWindow):
         self._route_spoken_command(cleaned)
 
     def _route_spoken_command(self, cleaned: str) -> None:
+        if self._voice_input_blocked():
+            return
         if self._pending_approval:
             verdict = parse_voice_approval(cleaned)
             if verdict in {"approve", "deny"}:
@@ -1472,6 +1513,10 @@ class RivoMainWindow(QMainWindow):
         self._on_send_clicked()
 
     def _on_talk_toggled(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._mic_disabled_by_user = False
+        self.voice_bar.set_listening_disabled(False)
         if self.speaker.is_speaking:
             self.speaker.stop()
         if self._voice_worker is not None and self._voice_worker.isRunning():
@@ -1493,11 +1538,20 @@ class RivoMainWindow(QMainWindow):
         self._voice_worker.partial_transcript.connect(lambda t: self._set_voice_visual_state("transcribing", t))
         self._voice_worker.final_transcript.connect(self._on_voice_final)
         self._voice_worker.voice_error.connect(self._on_voice_error)
+        self._voice_worker.finished.connect(self._on_voice_worker_finished)
         self._voice_worker.start()
+
+    def _on_voice_worker_finished(self) -> None:
+        self._maybe_resume_wake_daemon()
 
     def _on_voice_final(self, transcript: str) -> None:
         self.talk_btn.setText("Talk")
         self.voice_fsm.release_mic("push_to_talk")
+        if self._mic_disabled_by_user:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            self._maybe_resume_wake_daemon()
+            return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
             self.voice_fsm.transition("idle", "No speech detected")
@@ -1510,22 +1564,46 @@ class RivoMainWindow(QMainWindow):
     def _on_voice_error(self, msg: str) -> None:
         self.talk_btn.setText("Talk")
         self.voice_fsm.release_mic("push_to_talk")
+        if self._mic_disabled_by_user:
+            self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+            return
         self.voice_fsm.transition("error", msg)
         self._set_voice_visual_state("error", msg)
         self._maybe_resume_wake_daemon()
+
+    def _voice_input_blocked(self) -> bool:
+        return self._mic_disabled_by_user or self._task_audio_blocked or bool(self._worker is not None and self._worker.isRunning())
+
+    def _on_stop_listening_clicked(self) -> None:
+        """Hard-disable voice input until the user explicitly presses Talk."""
+        self._mic_disabled_by_user = True
+        self.talk_btn.setText("Talk")
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            self._voice_worker.cancel_immediately()
+        if self._wake_enabled:
+            self.wake_daemon.pause()
+        self.voice_bar.set_listening_disabled(True)
+        self.voice_bar.set_level(0.0)
+        self.hud.set_level(0.0)
+        self.voice_fsm.release_mic("push_to_talk")
+        self.voice_fsm.transition("idle", "Microphone disabled by user")
+        self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+        self._sync_wake_indicators()
 
     def _on_speaking_changed(self, speaking: bool) -> None:
         if speaking:
             self.voice_fsm.transition("speaking", "Speaking reply")
             if self._wake_enabled:
-                # Keep lightweight barge-in listening armed instead of going deaf during TTS!
-                self.wake_daemon.enter_barge_in_mode()
-            self._set_voice_visual_state("speaking", "Speaking… say 'Stop' / 'استنى' or press Esc to interrupt")
+                self.wake_daemon.pause()
+            self._set_voice_visual_state("speaking", "Speaking… use Stop Speaking or Esc to interrupt")
         else:
             self.voice_session.touch()
-            if self._wake_enabled:
-                self.wake_daemon.exit_barge_in_mode()
-            if self.voice_session.is_active():
+            # Wake listening resumes through _maybe_resume_wake_daemon only after
+            # the task worker has exited and only when the user has not muted mic.
+            if self._mic_disabled_by_user:
+                self.voice_fsm.transition("idle", "Microphone disabled by user")
+                self._set_voice_visual_state("idle", "Microphone off — press Talk to listen again")
+            elif self.voice_session.is_active():
                 self.voice_fsm.transition("listening", "Follow-up session active")
                 self._set_voice_visual_state("listening", "Follow-up ready — continue speaking without repeating 'Rivo'")
                 self.voice_bar.set_speaker_context("Session active", "ready")

@@ -111,6 +111,7 @@ class VoiceActivityBar(QFrame):
     stop_speaking_clicked = Signal()
     cancel_task_clicked = Signal()
     audio_settings_clicked = Signal()
+    stop_listening_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -150,6 +151,11 @@ class VoiceActivityBar(QFrame):
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self.cancel_task_clicked.emit)
 
+        self.stop_listening_btn = QPushButton("Stop Listening")
+        self.stop_listening_btn.setObjectName("dangerBtn")
+        self.stop_listening_btn.setToolTip("Release the microphone and ignore voice until Talk is pressed")
+        self.stop_listening_btn.clicked.connect(self.stop_listening_clicked.emit)
+
         self.mute_btn = QPushButton("Voice: On")
         self.mute_btn.setObjectName("ghostBtn")
         self.mute_btn.clicked.connect(self.mute_clicked.emit)
@@ -161,6 +167,7 @@ class VoiceActivityBar(QFrame):
 
         row.addWidget(self.stop_speak_btn)
         row.addWidget(self.cancel_btn)
+        row.addWidget(self.stop_listening_btn)
         row.addWidget(self.mute_btn)
         row.addWidget(self.audio_btn)
 
@@ -196,6 +203,13 @@ class VoiceActivityBar(QFrame):
 
     def set_muted(self, muted: bool) -> None:
         self.mute_btn.setText("Voice: Muted" if muted else "Voice: On")
+
+    def set_listening_disabled(self, disabled: bool) -> None:
+        self.stop_listening_btn.setText("Mic Off" if disabled else "Stop Listening")
+        self.stop_listening_btn.setToolTip(
+            "Press Talk to enable the microphone again" if disabled else
+            "Release the microphone and ignore voice until Talk is pressed"
+        )
 
 
 class InlineApprovalBanner(QFrame):
