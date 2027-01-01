@@ -1,0 +1,41 @@
+[project]
+name = "rivo"
+version = "2.1.0"
+description = "Local-first, model-flexible, voice-controlled macOS autonomous computer-use AI agent."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.10.0",
+    "PySide6>=6.8.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.32.0",
+]
+
+[project.scripts]
+rivo = "app.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+exclude = [
+    "References",
+    "references",
+    "data",
+    "workspace",
+    ".venv",
+    "*-data",
+]
+
+[tool.ruff.lint]
+# Desktop UI callbacks, optional hardware/AppleScript/SQLite teardown hooks, and
+# agent resilience loops intentionally catch Exception defensively so background
+# tasks never crash the macOS desktop application.
+ignore = [
+    "BLE001",
+    "S110",
+    "S112",
+]
