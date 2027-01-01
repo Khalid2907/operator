@@ -38,6 +38,15 @@ MemoryStatus = Literal[
     "excluded",
 ]
 
+VerificationState = Literal[
+    "USER_CONFIRMED",
+    "SOURCE_SUPPORTED",
+    "INFERRED",
+    "UNVERIFIED",
+    "CONFLICTED",
+    "OUTDATED",
+]
+
 MemorySensitivity = Literal["public", "personal", "private", "restricted"]
 
 ALL_MEMORY_CATEGORIES: tuple[MemoryCategory, ...] = (
@@ -70,11 +79,14 @@ class MemoryRecord(BaseModel):
     classification: MemoryClassification
     title: str = Field(..., min_length=1, max_length=200)
     content: str = Field(..., min_length=1, max_length=4000)
-    source: str = Field(default="user_statement", max_length=200)
+    source: str = Field(default="unknown", max_length=200)
+    source_reference: str | None = Field(default=None, max_length=500)
+    evidence_quote: str | None = Field(default=None, max_length=2000)
+    verification_state: VerificationState = "UNVERIFIED"
     created_at: str
     last_confirmed_at: str | None = None
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
-    status: MemoryStatus = Field(default="active")
+    status: MemoryStatus = Field(default="needs_confirmation")
     sensitivity: MemorySensitivity = Field(default="personal")
     expiration_or_review_date: str | None = None
     tags: list[str] = Field(default_factory=list)

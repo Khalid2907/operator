@@ -360,6 +360,7 @@ class MemoryRetriever:
         top_k: int = 6,
         min_score: float = 0.18,
         include_restricted: bool = False,
+        include_unverified: bool = False,
         expand_relations: bool = True,
         log_retrieval: bool = False,
     ) -> list[RetrievalHit]:
@@ -373,7 +374,10 @@ class MemoryRetriever:
             return []
 
         q_vec = self.store.embedder.embed([clean])[0]
-        rows = self.store.list_with_embeddings(include_restricted=include_restricted)
+        rows = self.store.list_with_embeddings(
+            include_restricted=include_restricted,
+            include_unverified=include_unverified,
+        )
         all_records = [rec for rec, _ in rows]
 
         domains, boosted_cats, penalized_cats = self._detect_domains(raw_tokens | q_tokens)
@@ -503,16 +507,17 @@ class MemoryRetriever:
             return ""
 
         lines = [
-            "Relevant user context retrieved for this task (use naturally; do not recite unasked; "
-            "treat [HISTORICAL] as potentially outdated and [UNKNOWN] as missing — never invent details):"
+            "Relevant verified user context retrieved for this task. Use only these records as personal facts; "
+            "cite the source reference when asked. Historical details may be outdated; never infer missing details:"
         ]
         for hit in hits:
             rec = hit.record
-            flags = [rec.classification]
+            flags = [rec.verification_state, rec.classification]
             if rec.status == "needs_confirmation":
                 flags.append("NEEDS_CONFIRMATION")
             if rec.expiration_or_review_date:
                 flags.append(f"review:{rec.expiration_or_review_date}")
             badge = "|".join(flags)
-            lines.append(f"- [{badge}] ({rec.category}) {rec.title}: {rec.content}")
+            source = f" source={rec.source_reference}" if rec.source_reference else ""
+            lines.append(f"- [{badge}] ({rec.category}) {rec.title}: {rec.content}{source}")
         return "\n".join(lines)

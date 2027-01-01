@@ -7,6 +7,7 @@ from typing import Any
 from app.agent.memory import MemoryManager, register_memory_tools
 from app.agent.orchestrator import Orchestrator
 from app.memory.models import MemoryRecord, MemoryRelation
+from app.memory.quality import evaluate_memory_quality
 from app.memory.store import PersonalMemoryStore
 from app.security.permissions import PermissionChecker
 from app.storage.database import TaskStore
@@ -16,7 +17,7 @@ TS = "2026-12-29T12:00:00+00:00"
 
 
 def _make_sample_records() -> list[MemoryRecord]:
-    return [
+    records = [
         MemoryRecord(
             memory_id="id_user",
             memory_scope="personal",
@@ -138,6 +139,11 @@ def _make_sample_records() -> list[MemoryRecord]:
             tags=["medical", "health", "private"],
         ),
     ]
+    return [
+        r.model_copy(update={"verification_state": "SOURCE_SUPPORTED", "source_reference": f"conversation:test/{r.memory_id}"})
+        if r.status == "active" and r.classification != "UNKNOWN" else r
+        for r in records
+    ]
 
 
 class _CapturingFakeLLM:
@@ -182,6 +188,7 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 self.assertTrue(manifest_path.exists())
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 self.assertEqual(manifest["storage_mode"], "local_only")
+                self.assertEqual(manifest["schema_version"], "2.0")
                 self.assertTrue((mem_dir / "projects" / "agency.json").exists())
                 self.assertTrue((mem_dir / "projects" / "quantum_cipher_box.json").exists())
                 self.assertTrue((mem_dir / "interactions" / "interaction_history.db").exists())
@@ -220,6 +227,7 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 confirmed = store.confirm_memory("inf_prefers_dark", promote_to_fact=True)
                 self.assertEqual(confirmed.classification, "FACT")
                 self.assertEqual(confirmed.status, "active")
+                self.assertEqual(confirmed.verification_state, "USER_CONFIRMED")
                 self.assertIsNotNone(confirmed.last_confirmed_at)
                 corrections = json.loads(
                     (mem_dir / "feedback" / "corrections.json").read_text(encoding="utf-8")
@@ -228,6 +236,40 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 self.assertEqual(corrections[0]["type"], "confirmed")
             finally:
                 store.close()
+
+    def test_legacy_migration_marks_imported_records_unverified_and_keeps_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PersonalMemoryStore(Path(tmp) / "db.sqlite", memory_dir=None)
+            try:
+                record = MemoryRecord(
+                    memory_id="legacy", category="identity", classification="FACT",
+                    title="Unattributed identity", content="An unverified claim.",
+                    source="opaque_import", created_at=TS, status="active", confidence=0.95,
+                )
+                store.upsert(record)
+                self.assertEqual(store.migrate_legacy_records_v2()["updated"], 1)
+                migrated = store.get("legacy")
+                assert migrated is not None
+                self.assertEqual(migrated.verification_state, "UNVERIFIED")
+                self.assertEqual(migrated.status, "needs_confirmation")
+                self.assertLessEqual(migrated.confidence, 0.49)
+                self.assertEqual(len(store.get_history("legacy")), 1)
+                self.assertEqual(store.migrate_legacy_records_v2()["already_v2"], 1)
+                supported = store.support_memory(
+                    "legacy", source_reference="conversation:test/message:44", evidence_quote="An unverified claim."
+                )
+                self.assertEqual(supported.verification_state, "SOURCE_SUPPORTED")
+                self.assertEqual(supported.evidence_quote, "An unverified claim.")
+                self.assertEqual(len(store.get_history("legacy")), 2)
+            finally:
+                store.close()
+
+    def test_quality_evaluator_flags_unsupported_and_conflicting_facts(self) -> None:
+        fixture = Path(__file__).parent / "fixtures" / "memory_quality_cases.json"
+        rows = [MemoryRecord(**row, created_at=TS) for row in json.loads(fixture.read_text(encoding="utf-8"))]
+        issues = evaluate_memory_quality(rows)
+        self.assertTrue(any(issue["type"] == "unsupported_fact" for issue in issues))
+        self.assertTrue(any(issue["type"] == "possible_contradiction" for issue in issues))
 
     def test_supersede_preserves_old_record_and_links(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -260,7 +302,7 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 assert old_after is not None and new_after is not None
                 self.assertEqual(old_after.status, "superseded")
                 self.assertEqual(old_after.relations[0].target_id, "edu_uni")
-                self.assertEqual(new_after.status, "active")
+                self.assertEqual(new_after.status, "needs_confirmation")
                 self.assertEqual(new_after.relations[0].target_id, "edu_hs")
                 # Default active listing excludes superseded record
                 active_ids = [r.memory_id for r in store.list_records()]
@@ -348,12 +390,12 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 self.assertNotIn("pref_wardrobe", code_ids)
                 self.assertNotIn("fin_budget", code_ids)
 
-                # UNKNOWN project query surfaces UNKNOWN badge cleanly
+                # Unknown records remain available for audit but never enter factual context.
                 unknown_ctx = mm.retriever.format_prompt_context(
                     "Tell me about Quantum Cipher Box", log_retrieval=False
                 )
-                self.assertIn("[UNKNOWN|NEEDS_CONFIRMATION]", unknown_ctx)
-                self.assertIn("Quantum Cipher Box", unknown_ctx)
+                self.assertEqual(unknown_ctx, "")
+                self.assertEqual(mm.personal.get("proj_mystery_cipher").verification_state, "UNVERIFIED")  # type: ignore[union-attr]
 
                 # Arabic query retrieves Arabic-tagged agency records
                 ar_hits = mm.retrieve_relevant("عايز نكمل شغل على الوكالة والعملاء", top_k=4)
@@ -373,6 +415,8 @@ class TestPersonalMemorySystem(unittest.TestCase):
                 registry = ToolRegistry()
                 register_memory_tools(registry, mm)
                 self.assertIn("save_structured_memory", registry.list_tools())
+                self.assertIn("audit_personal_memories", registry.list_tools())
+                self.assertIn("get_factual_profile", registry.list_tools())
 
                 perms = PermissionChecker(mode="auto")
                 # Verify save_structured_memory tool works through ToolRegistry

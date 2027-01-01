@@ -153,6 +153,8 @@ TOOL_DOMAINS: dict[str, dict[str, Any]] = {
             "save_memory",
             "save_structured_memory",
             "list_memories",
+            "audit_personal_memories",
+            "get_factual_profile",
         ],
     },
     "manual_handoff": {

@@ -119,6 +119,14 @@ class PersonalMemoryStore:
                 )
                 """
             )
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(personal_memories)")}
+            for name, declaration in (
+                ("source_reference", "TEXT"),
+                ("evidence_quote", "TEXT"),
+                ("verification_state", "TEXT NOT NULL DEFAULT 'UNVERIFIED'"),
+            ):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE personal_memories ADD COLUMN {name} {declaration}")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memory_history (
@@ -236,8 +244,12 @@ class PersonalMemoryStore:
             if existing is not None:
                 # Never silently convert an INFERENCE into a confirmed FACT unless explicitly confirmed
                 if (
-                    existing.classification == "INFERENCE"
-                    and record.classification == "FACT"
+                    (
+                        existing.classification == "INFERENCE"
+                        and record.classification == "FACT"
+                        or existing.verification_state in {"INFERRED", "UNVERIFIED"}
+                        and record.verification_state in {"USER_CONFIRMED", "SOURCE_SUPPORTED"}
+                    )
                     and not allow_inference_promotion
                 ):
                     raise ValueError(
@@ -267,9 +279,9 @@ class PersonalMemoryStore:
                     memory_id, memory_scope, category, classification, title, content,
                     source, created_at, last_confirmed_at, confidence, status, sensitivity,
                     expiration_or_review_date, tags_json, project_name, relations_json,
-                    metadata_json, embedding_json
+                    metadata_json, embedding_json, source_reference, evidence_quote, verification_state
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(memory_id) DO UPDATE SET
                     memory_scope = excluded.memory_scope,
                     category = excluded.category,
@@ -286,7 +298,10 @@ class PersonalMemoryStore:
                     project_name = excluded.project_name,
                     relations_json = excluded.relations_json,
                     metadata_json = excluded.metadata_json,
-                    embedding_json = excluded.embedding_json
+                    embedding_json = excluded.embedding_json,
+                    source_reference = excluded.source_reference,
+                    evidence_quote = excluded.evidence_quote,
+                    verification_state = excluded.verification_state
                 """,
                 (
                     record.memory_id,
@@ -307,6 +322,9 @@ class PersonalMemoryStore:
                     json.dumps([r.model_dump() for r in record.relations], ensure_ascii=False),
                     json.dumps(record.metadata, ensure_ascii=False),
                     json.dumps(vec),
+                    record.source_reference,
+                    record.evidence_quote,
+                    record.verification_state,
                 ),
             )
             self._conn.commit()
@@ -347,6 +365,9 @@ class PersonalMemoryStore:
                 "status": "active",
                 "confidence": max(existing.confidence, 0.95),
                 "last_confirmed_at": utc_now_iso(),
+                "verification_state": "USER_CONFIRMED",
+                "source_reference": f"user_confirmation:{utc_now_iso()}",
+                "evidence_quote": new_content.strip() if new_content else existing.evidence_quote,
             }
         )
         self.upsert(
@@ -363,6 +384,35 @@ class PersonalMemoryStore:
                 "timestamp": utc_now_iso(),
             }
         )
+        return updated
+
+    def support_memory(self, memory_id: str, *, source_reference: str, evidence_quote: str) -> MemoryRecord:
+        """Mark a legacy claim source-supported after a human/source audit.
+
+        This is intentionally a store API, not an agent tool: the caller must
+        supply a stable source reference and a quote from that source.
+        """
+        ref, quote = source_reference.strip(), evidence_quote.strip()
+        if not ref or not quote:
+            raise ValueError("Source-supported memories require both a source reference and evidence quote.")
+        existing = self.get(memory_id)
+        if existing is None:
+            raise KeyError(f"Memory '{memory_id}' not found.")
+        updated = existing.model_copy(update={
+            "source_reference": ref,
+            "evidence_quote": quote,
+            "verification_state": "SOURCE_SUPPORTED",
+            "status": "active",
+            "confidence": max(existing.confidence, 0.75),
+        })
+        self.upsert(updated, change_reason="source_audit_supported", allow_inference_promotion=True)
+        self._append_correction_log({
+            "memory_id": memory_id,
+            "type": "source_supported",
+            "source_reference": ref,
+            "evidence_quote": quote,
+            "timestamp": utc_now_iso(),
+        })
         return updated
 
     def supersede_memory(
@@ -460,6 +510,9 @@ class PersonalMemoryStore:
             title=row["title"],
             content=row["content"],
             source=row["source"],
+            source_reference=row["source_reference"],
+            evidence_quote=row["evidence_quote"],
+            verification_state=row["verification_state"],
             created_at=row["created_at"],
             last_confirmed_at=row["last_confirmed_at"],
             confidence=float(row["confidence"]),
@@ -523,10 +576,12 @@ class PersonalMemoryStore:
         self,
         *,
         include_restricted: bool = False,
+        include_unverified: bool = False,
     ) -> list[tuple[MemoryRecord, list[float]]]:
         clause = (
             "WHERE status NOT IN ('excluded', 'archived', 'superseded')"
             + ("" if include_restricted else " AND category != 'restricted_sensitive'")
+            + ("" if include_unverified else " AND verification_state IN ('USER_CONFIRMED', 'SOURCE_SUPPORTED')")
         )
         with self._lock:
             rows = self._conn.execute(
@@ -585,13 +640,43 @@ class PersonalMemoryStore:
             counts[str(row["category"])] = int(row["cnt"])
         return counts
 
+    def migrate_legacy_records_v2(self) -> dict[str, int]:
+        """Conservatively label legacy records whose source cannot be audited.
+
+        The caller must create a backup first. Existing text and classification are
+        preserved in memory_history; no record is deleted.
+        """
+        records = self.list_records(include_restricted=True, include_excluded=True, limit=10000)
+        counts = {"updated": 0, "already_v2": 0}
+        for rec in records:
+            if rec.verification_state != "UNVERIFIED" or rec.source_reference or rec.metadata.get("migration_v2"):
+                counts["already_v2"] += 1
+                continue
+            updated = rec.model_copy(update={
+                "status": "needs_confirmation" if rec.status == "active" else rec.status,
+                "confidence": min(rec.confidence, 0.49),
+                "source_reference": None,
+                "evidence_quote": None,
+                "metadata": {**rec.metadata, "migration_v2": {
+                    "reason": "Legacy source label does not identify an auditable source message.",
+                    "previous_status": rec.status,
+                    "previous_confidence": rec.confidence,
+                    "migrated_at": utc_now_iso(),
+                }},
+            })
+            self.upsert(updated, change_reason="schema_v2_unverified_legacy_source", sync_files=False)
+            counts["updated"] += 1
+        if self.memory_dir is not None:
+            self.export_structured_directory()
+        return counts
+
     def export_structured_directory(self) -> Path:
         """Materialize clean, categorized JSON files + vector index + manifest under memory_dir."""
         if self.memory_dir is None:
             raise RuntimeError("memory_dir is not configured.")
         self._init_memory_dirs()
 
-        all_rows = self.list_with_embeddings(include_restricted=True)
+        all_rows = self.list_with_embeddings(include_restricted=True, include_unverified=True)
         grouped: dict[str, list[dict[str, Any]]] = {
             "profile/identity.json": [],
             "profile/communication.json": [],
@@ -639,11 +724,13 @@ class PersonalMemoryStore:
         )
 
         manifest = {
-            "schema_version": "1.0",
+            "schema_version": "2.0",
             "updated_at": utc_now_iso(),
             "storage_mode": "local_only",
             "sqlite_db": str(self.db_path),
-            "total_active_records": len(all_rows),
+            "total_records": len(all_rows),
+            "eligible_profile_records": sum(r.verification_state in {"USER_CONFIRMED", "SOURCE_SUPPORTED"} and r.status == "active" for r, _ in all_rows),
+            "needs_review_records": sum(r.status == "needs_confirmation" or r.verification_state in {"INFERRED", "UNVERIFIED", "CONFLICTED", "OUTDATED"} for r, _ in all_rows),
             "category_counts": self.category_counts(),
             "files": sorted(grouped.keys()),
             "restricted_sensitive_enabled": False,

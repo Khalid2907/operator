@@ -102,7 +102,7 @@ class MemoryManager:
             """,
             (pattern, pattern, pattern, limit),
         ).fetchall()
-        results = [dict(row) for row in rows]
+        results = [{**dict(row), "verification_state": "UNVERIFIED"} for row in rows]
 
         # Also include relevant structured personal/project memories
         if len(results) < limit:
@@ -119,6 +119,9 @@ class MemoryManager:
                         "status": rec.status,
                         "score": hit.score,
                         "matched_via": hit.matched_via,
+                        "verification_state": rec.verification_state,
+                        "source_reference": rec.source_reference,
+                        "evidence_quote": rec.evidence_quote,
                     }
                 )
         return results
@@ -152,7 +155,7 @@ class MemoryManager:
         return kv_deleted or pm_deleted
 
     def format_context(self, limit: int = 10, *, query: str | None = None) -> str:
-        """Build targeted memory context for the current task (never dumps the full profile)."""
+        """Build targeted context from verified records only."""
         sections: list[str] = []
 
         if query:
@@ -164,14 +167,29 @@ class MemoryManager:
             if structured_ctx:
                 sections.append(structured_ctx)
 
-        items = self.list_all(limit=limit)
-        if items:
-            lines = ["Recent quick notes and preferences:"]
-            for item in items:
-                lines.append(f"- [{item['category']}] {item['key']}: {item['value']}")
-            sections.append("\n".join(lines))
-
         return "\n\n".join(sections)
+
+    def profile_summary(self, profile_type: str, *, query: str | None = None) -> dict[str, Any]:
+        """Return purpose-specific verified records without synthesizing traits."""
+        category_sets = {
+            "full": {"identity", "education", "career", "skills", "communication_style", "preferences", "business", "technical_environment", "goals"},
+            "technical": {"skills", "technical_environment", "projects"},
+            "professional": {"career", "business", "skills", "goals"},
+            "project": {"projects", "business", "technical_environment"},
+            "communication": {"communication_style"},
+        }
+        if profile_type not in category_sets:
+            raise ValueError(f"Unknown profile type: {profile_type}")
+        records = self.personal.list_records(limit=1000)
+        selected = [r for r in records if r.category in category_sets[profile_type] and r.verification_state in {"USER_CONFIRMED", "SOURCE_SUPPORTED"} and r.status == "active"]
+        if query:
+            terms = set(query.casefold().split())
+            selected = [r for r in selected if terms.intersection((r.title + " " + r.content + " " + " ".join(r.tags)).casefold().split())]
+        return {
+            "profile_type": profile_type,
+            "records": [r.model_dump() for r in selected],
+            "message": "No verified relevant records are available." if not selected else None,
+        }
 
     def close(self) -> None:
         self.personal.close()
@@ -201,6 +219,15 @@ class ListMemoriesArgs(BaseModel):
     pass
 
 
+class AuditMemoriesArgs(BaseModel):
+    category: MemoryCategory | None = None
+
+
+class ProfileSummaryArgs(BaseModel):
+    profile_type: str = Field(..., description="full, technical, professional, project, or communication")
+    query: str | None = None
+
+
 def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None:
     """Register persistent and structured contextual memory tools in the ToolRegistry."""
 
@@ -212,6 +239,14 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
 
     def list_memories() -> list[dict[str, Any]]:
         return memory.list_all()
+
+    def audit_personal_memories(category: MemoryCategory | None = None) -> list[dict[str, Any]]:
+        """Return records with verification and provenance, including records excluded from prompts."""
+        records = memory.personal.list_records(category=category, include_restricted=True, include_excluded=True)
+        return [{"record": record.model_dump(), "history": memory.personal.get_history(record.memory_id)} for record in records]
+
+    def get_factual_profile(profile_type: str, query: str | None = None) -> dict[str, Any]:
+        return memory.profile_summary(profile_type, query=query)
 
     def save_structured_memory(
         memory_id: str,
@@ -232,7 +267,8 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
             source="agent_tool",
             created_at=_utc_now_iso(),
             confidence=0.75 if classification == "INFERENCE" else 0.9,
-            status="active",
+            status="needs_confirmation",
+            verification_state="INFERRED" if classification == "INFERENCE" else "UNVERIFIED",
             tags=tags or [],
         )
         return memory.personal.upsert(rec, change_reason="saved_via_tool")
@@ -243,6 +279,15 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
             description="Store a persistent user preference, fact, or note in local memory.",
             args_model=SaveMemoryArgs,
             handler=save_memory,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="get_factual_profile",
+            description="Build a purpose-specific factual profile from verified memory records only. Supports full, technical, professional, project, or communication.",
+            args_model=ProfileSummaryArgs,
+            handler=get_factual_profile,
             risk_level="safe",
         )
     )
@@ -261,6 +306,15 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
             description="List saved quick memory notes.",
             args_model=ListMemoriesArgs,
             handler=list_memories,
+            risk_level="safe",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="audit_personal_memories",
+            description="Inspect all structured personal memory records, including unverified records, with source, evidence, and verification state. Use when asked what is known, verified, uncertain, or where a memory came from.",
+            args_model=AuditMemoriesArgs,
+            handler=audit_personal_memories,
             risk_level="safe",
         )
     )

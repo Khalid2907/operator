@@ -1,0 +1,5 @@
+[
+  {"memory_id":"bad_hair_claim","category":"identity","classification":"FACT","title":"Hair color","content":"The user has red hair.","verification_state":"UNVERIFIED","source_reference":null,"status":"active"},
+  {"memory_id":"conflict_hair_claim","category":"identity","classification":"FACT","title":"Hair color","content":"The user does not have red hair.","verification_state":"UNVERIFIED","source_reference":null,"status":"active"},
+  {"memory_id":"supported_project","category":"projects","classification":"PROJECT","title":"Rivo","content":"Rivo is a local agent project.","verification_state":"SOURCE_SUPPORTED","source_reference":"conversation:sample/message:12","status":"active"}
+]

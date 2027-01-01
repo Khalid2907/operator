@@ -34,7 +34,7 @@ class TestMemoryAndRAG(unittest.TestCase):
         self.assertEqual(recall_res["result"][0]["key"], "preferred_model")
 
         ctx = memory.format_context()
-        self.assertIn("preferred_model: qwen3.5:4b", ctx)
+        self.assertEqual(ctx, "")  # Quick notes lack provenance and are excluded from prompt injection.
 
         self.assertTrue(memory.delete("preferred_model"))
         self.assertEqual(memory.list_all(), [])
