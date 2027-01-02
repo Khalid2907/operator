@@ -1482,6 +1482,7 @@ class Orchestrator:
             _finish_trace("failed", str(exc), {"steps": steps_used})
             raise
         finally:
+            self.permissions.clear_task_trust()
             if self._active_trace is trace:
                 self._active_trace = None
             if self.handoff is not None and not self.handoff.is_cancelled():

@@ -137,6 +137,87 @@ TAINT_SENSITIVE_CATEGORIES: frozenset[PermissionCategory] = frozenset(
     }
 )
 
+# Routine categories that a user may explicitly approve for the remainder of the CURRENT
+# task ("Allow Task" / "approve all"). Hard boundaries (shell, system_config, delete)
+# and semantic UI / external-send capabilities are NEVER task-trustable.
+TASK_TRUSTABLE_CATEGORIES: frozenset[PermissionCategory] = frozenset(
+    {
+        "input_control",
+        "app_launch",
+        "browser_interaction",
+        "downloads",
+        "filesystem_write",
+    }
+)
+
+
+def format_approval_action_summary(
+    tool_name: str,
+    arguments: dict[str, Any],
+    preview: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Return a concise human-readable `(headline, detail)` for floating approval cards & TTS."""
+    args = arguments or {}
+    prev = preview or {}
+    app_name = str(args.get("app_name") or prev.get("app") or "").strip()
+    in_app = f"in {app_name}" if app_name else ""
+
+    if tool_name == "type_text":
+        if args.get("sensitive"):
+            return ("Type secret input", in_app or "Sensitive field")
+        raw = str(args.get("text") or "").strip().replace("\n", " ")
+        clipped = raw if len(raw) <= 44 else raw[:41] + "…"
+        target = str(args.get("target") or "").strip()
+        detail = " · ".join(p for p in (f"into {target}" if target else "", in_app) if p)
+        return (f'Type "{clipped}"', detail or "Active field")
+
+    if tool_name in {"click_on_screen", "click_element"}:
+        target = str(args.get("target") or args.get("query") or args.get("element_id") or "target").strip()
+        clipped = target if len(target) <= 40 else target[:37] + "…"
+        prefix = "Double-click" if args.get("double_click") else "Click"
+        return (f'{prefix} "{clipped}"', in_app or "On screen")
+
+    if tool_name == "click_coordinates":
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        return (f"Click at ({int(float(x))}, {int(float(y))})", in_app or "On screen")
+
+    if tool_name == "press_key":
+        key = str(args.get("key") or "").strip()
+        mods = [str(m).title() for m in (args.get("modifiers") or []) if str(m).strip()]
+        combo = "+".join([*mods, key.title()]) if key else "Key"
+        return (f"Press {combo}", in_app or "Active app")
+
+    if tool_name == "press_shortcut":
+        shortcut = str(args.get("shortcut") or "Shortcut").strip()
+        return (f"Press {shortcut}", in_app or "Active app")
+
+    if tool_name == "scroll":
+        dy = int(args.get("dy") or 0)
+        direction = "down" if dy <= 0 else "up"
+        return (f"Scroll {direction}", in_app or "Active window")
+
+    if tool_name in {"focus_window", "open_application"}:
+        app = str(args.get("app_name") or args.get("name") or "application").strip()
+        return (f"Open {app}", "Switch focus")
+
+    if tool_name in {"gmail_send_draft", "gmail_send_email"}:
+        to = str(prev.get("to") or args.get("to") or "recipient").strip()
+        subj = str(prev.get("subject") or args.get("subject") or "").strip()
+        return (f"Send email to {to}", f"Subject: {subj}" if subj else "External email")
+
+    if tool_name == "execute_directory_organization":
+        plan_id = str(args.get("plan_id") or "").strip()
+        return ("Organize folder", f"Plan {plan_id}" if plan_id else "Verified file moves")
+
+    if tool_name == "execute_command_line":
+        first_line = str(args.get("command_line") or "").strip().splitlines()[0] if args.get("command_line") else ""
+        clipped = first_line if len(first_line) <= 44 else first_line[:41] + "…"
+        return (f"Run: {clipped}" if clipped else "Run desktop action", in_app or "Command batch")
+
+    label = tool_name.replace("_", " ").strip().capitalize()
+    return (f"Allow {label}", in_app or str(prev.get("action") or ""))
+
 # High-impact semantic UI labels (English + Arabic) that ALWAYS require explicit approval
 # even in autonomous mode or when the underlying click tool is session-trusted.
 _RISKY_UI_LABEL_RE = re.compile(
@@ -276,6 +357,7 @@ class PermissionChecker:
         self._approval_handler = approval_handler
         self.mode: ApprovalMode = mode
         self._trusted_tools: set[str] = set()
+        self._task_trusted_categories: set[PermissionCategory] = set()
         self._active_approval: dict[str, Any] = {}
         self.last_approval_preview: dict[str, Any] = {}
         self.last_approval_digest: str = ""
@@ -325,6 +407,24 @@ class PermissionChecker:
     def trusted_tools(self) -> list[str]:
         return sorted(self._trusted_tools)
 
+    def trust_category_for_task(self, category: PermissionCategory) -> bool:
+        """Temporarily allow routine steps in `category` until the current task finishes.
+
+        Refuses hard security boundaries (`shell_execution`, `system_config`, `filesystem_delete`).
+        Never bypasses `ALWAYS_APPROVAL_CAPABILITIES` or `detect_semantic_ui_risk`.
+        """
+        if category not in TASK_TRUSTABLE_CATEGORIES:
+            return False
+        self._task_trusted_categories.add(category)
+        return True
+
+    def clear_task_trust(self) -> None:
+        """Revoke all task-scoped category approvals when a task completes or cancels."""
+        self._task_trusted_categories.clear()
+
+    def task_trusted_categories(self) -> list[str]:
+        return sorted(self._task_trusted_categories)
+
     def _resolve_effective_risk(
         self,
         risk_level: RiskLevel,
@@ -350,6 +450,8 @@ class PermissionChecker:
             "preview": dict(req.get("preview", {})),
             "digest": req.get("digest", ""),
             "reason": req.get("reason", ""),
+            "category": req.get("category", ""),
+            "allow_task_trust": bool(req.get("allow_task_trust", False)),
         }
 
     def check(
@@ -450,6 +552,25 @@ class PermissionChecker:
                     capabilities=caps,
                 )
 
+            if (
+                self.autonomy_level in {"balanced", "autonomous"}
+                and category is not None
+                and category in self._task_trusted_categories
+            ):
+                return PermissionDecision(
+                    allowed=True,
+                    decision="session_trusted",
+                    reason=f"Category '{category}' approved for the current task.",
+                    preview=dict(preview or {}),
+                    approval_digest=digest,
+                    capabilities=caps,
+                )
+
+        allow_task_trust = (
+            not force_explicit_prompt
+            and category is not None
+            and category in TASK_TRUSTABLE_CATEGORIES
+        )
         # Expose the exact request to UI/voice adapters before invoking the approval handler.
         self._active_approval = {
             "tool": tool_name,
@@ -457,6 +578,8 @@ class PermissionChecker:
             "preview": dict(preview or {}),
             "digest": digest,
             "reason": source,
+            "category": category or "",
+            "allow_task_trust": allow_task_trust,
         }
         try:
             if self._approval_handler is not None:
