@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.macos_window import configure_macos_floating_panel
 from app.ui.theme import VOICE_STATE_COLORS, RivoTokens, get_palette, make_glyph_icon
 
 STATE_COLORS: dict[str, str] = dict(VOICE_STATE_COLORS)
@@ -140,13 +141,14 @@ class VoiceVisualizerWidget(QWidget):
 
 
 class FloatingVoiceHUD(QWidget):
-    """Minimal, balanced floating voice pill with icon-first controls and equal spacing."""
+    """Non-activating always-on-top floating voice & hands-free approval overlay."""
 
     talk_toggled = Signal()
     stop_requested = Signal()
     mute_toggled = Signal()
     open_window_requested = Signal()
     approval_decided = Signal(bool)
+    approval_task_trusted = Signal()
     takeover_requested = Signal()
     resume_requested = Signal()
     cancel_requested = Signal()
@@ -158,13 +160,18 @@ class FloatingVoiceHUD(QWidget):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setObjectName("voiceHudRoot")
         self.setStyleSheet("QWidget#voiceHudRoot { background: transparent; }")
         self._drag_offset: QPoint | None = None
         self._muted = False
         self._listening = False
+        self._approval_active = False
+        self._approval_allow_task = False
         self._theme = theme
         self._state = "idle"
 
@@ -172,12 +179,35 @@ class FloatingVoiceHUD(QWidget):
         self.apply_theme(theme)
         self._position_bottom_center()
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        configure_macos_floating_panel(self, click_through=False)
+
     def set_reduced_motion(self, enabled: bool) -> None:
         self.visualizer.set_reduced_motion(enabled)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(6)
+
+        # Collapsible floating approval card (auto-appears over all apps during approvals)
+        self.approval_card = QFrame()
+        self.approval_card.setObjectName("hudApprovalCard")
+        self.approval_card.setVisible(False)
+        card_lay = QVBoxLayout(self.approval_card)
+        card_lay.setContentsMargins(14, 10, 14, 10)
+        card_lay.setSpacing(3)
+
+        self.approval_headline_label = QLabel("")
+        self.approval_headline_label.setObjectName("hudApprovalHeadline")
+        self.approval_headline_label.setWordWrap(True)
+        self.approval_detail_label = QLabel("")
+        self.approval_detail_label.setObjectName("hudApprovalDetail")
+        self.approval_detail_label.setWordWrap(True)
+        card_lay.addWidget(self.approval_headline_label)
+        card_lay.addWidget(self.approval_detail_label)
+        outer.addWidget(self.approval_card)
 
         self.pill = QFrame()
         self.pill.setObjectName("voicePill")
@@ -196,7 +226,7 @@ class FloatingVoiceHUD(QWidget):
         self.state_label = QLabel("Ready")
         self.transcript_label = QLabel("Say 'Rivo' or press Ctrl+Space")
         self.transcript_label.setMinimumWidth(180)
-        self.transcript_label.setMaximumWidth(260)
+        self.transcript_label.setMaximumWidth(280)
         text_col.addWidget(self.state_label)
         text_col.addWidget(self.transcript_label)
         row.addLayout(text_col, stretch=1)
@@ -212,6 +242,14 @@ class FloatingVoiceHUD(QWidget):
         self.approve_btn.setVisible(False)
         self.approve_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.approve_btn.clicked.connect(lambda: self.approval_decided.emit(True))
+
+        self.allow_task_btn = QPushButton("Allow Task")
+        self.allow_task_btn.setObjectName("hudTalkBtn")
+        self.allow_task_btn.setFixedHeight(28)
+        self.allow_task_btn.setToolTip("Allow routine moves for the rest of this task")
+        self.allow_task_btn.setVisible(False)
+        self.allow_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.allow_task_btn.clicked.connect(self.approval_task_trusted.emit)
 
         self.deny_btn = QPushButton("Deny")
         self.deny_btn.setObjectName("hudDangerBtn")
@@ -273,6 +311,7 @@ class FloatingVoiceHUD(QWidget):
 
         for btn in (
             self.approve_btn,
+            self.allow_task_btn,
             self.deny_btn,
             self.takeover_btn,
             self.resume_btn,
@@ -285,7 +324,7 @@ class FloatingVoiceHUD(QWidget):
 
         row.addLayout(ctrls)
         outer.addWidget(self.pill)
-        self.setFixedHeight(64)
+        self.pill.setFixedHeight(48)
         self.adjustSize()
 
     def apply_theme(self, mode: str) -> None:
@@ -360,6 +399,28 @@ class FloatingVoiceHUD(QWidget):
             }}
             """
         )
+        self.approval_card.setStyleSheet(
+            f"""
+            QFrame#hudApprovalCard {{
+                background-color: {pill_bg};
+                border: 1px solid {p.amber};
+                border-radius: 14px;
+            }}
+            QLabel#hudApprovalHeadline {{
+                background: transparent;
+                color: {p.text_primary};
+                font-family: {RivoTokens.FONT_UI};
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QLabel#hudApprovalDetail {{
+                background: transparent;
+                color: {p.text_secondary};
+                font-family: {RivoTokens.FONT_UI};
+                font-size: 11.5px;
+            }}
+            """
+        )
         self.transcript_label.setStyleSheet(f"font-size: 12.5px; color: {p.text_primary};")
         self.takeover_btn.setIcon(make_glyph_icon("pause", p.amber, 13))
         self.resume_btn.setIcon(make_glyph_icon("play", p.accent, 13))
@@ -393,27 +454,71 @@ class FloatingVoiceHUD(QWidget):
         y = geo.y() + geo.height() - self.height() - 28
         self.move(x, y)
 
+    def show_approval_prompt(
+        self,
+        *,
+        headline: str,
+        detail: str = "",
+        allow_task_trust: bool = False,
+        voice_listening: bool = True,
+    ) -> None:
+        """Display the floating approval overlay over all apps without stealing focus."""
+        self._approval_active = True
+        self._approval_allow_task = allow_task_trust
+        self.approval_headline_label.setText(headline.strip() or "Approve action")
+        hint = (
+            'Say "Approve", "Allow task", or "Deny"'
+            if allow_task_trust
+            else 'Say "Approve", "Send", or "Deny"'
+        )
+        detail_parts = [p for p in (detail.strip(), hint if voice_listening else "") if p]
+        self.approval_detail_label.setText(" · ".join(detail_parts))
+        self.approval_card.setVisible(True)
+        self.set_voice_state(
+            "approval",
+            "Listening for voice approval…" if voice_listening else headline,
+        )
+        self.adjustSize()
+        self._position_bottom_center()
+        # Non-activating show: stays above Discord / Chrome / Safari without stealing focus!
+        self.show()
+        self.raise_()
+        configure_macos_floating_panel(self, click_through=False)
+
+    def clear_approval_prompt(self) -> None:
+        """Collapse the floating approval card back to the compact voice pill."""
+        self._approval_active = False
+        self._approval_allow_task = False
+        self.approval_card.setVisible(False)
+        self.approve_btn.setVisible(False)
+        self.allow_task_btn.setVisible(False)
+        self.deny_btn.setVisible(False)
+        self.adjustSize()
+        self._position_bottom_center()
+
     def set_voice_state(self, state: str, subtitle: str = "") -> None:
         self._state = state
         self.visualizer.set_state(state)
         self._listening = state in {"listening", "wake_word_detected", "speech_detected", "transcribing", "finalizing"}
         self._refresh_state_label()
         if subtitle:
-            trimmed = subtitle if len(subtitle) <= 42 else subtitle[:39] + "…"
+            trimmed = subtitle if len(subtitle) <= 46 else subtitle[:43] + "…"
             self.transcript_label.setText(trimmed)
 
         working = state in {"understanding", "executing", "thinking", "acting"}
+        in_approval = state == "approval" or self._approval_active
         self.talk_btn.setProperty("listening", self._listening)
         self.talk_btn.setText("Stop" if self._listening else ("Steer" if working else "Talk"))
         self.talk_btn.style().unpolish(self.talk_btn)
         self.talk_btn.style().polish(self.talk_btn)
         self._sync_hud_icons()
 
-        self.approve_btn.setVisible(state == "approval")
-        self.deny_btn.setVisible(state == "approval")
-        self.takeover_btn.setVisible(working)
-        self.resume_btn.setVisible(state == "human_control")
-        self.cancel_btn.setVisible(working or state == "human_control")
+        self.approve_btn.setVisible(in_approval)
+        self.allow_task_btn.setVisible(in_approval and self._approval_allow_task)
+        self.deny_btn.setVisible(in_approval)
+        self.takeover_btn.setVisible(working and not in_approval)
+        self.resume_btn.setVisible(state == "human_control" and not in_approval)
+        self.cancel_btn.setVisible((working or state == "human_control") and not in_approval)
         self.adjustSize()
 
     def set_level(self, rms: float) -> None:

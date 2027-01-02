@@ -3,11 +3,12 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from PySide6.QtCore import QLineF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen, QShowEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
 from app.computer.handoff import HandoffState
 from app.computer.navigation_mode import NavigationMode
+from app.ui.macos_window import configure_macos_floating_panel
 from app.ui.theme import RivoTokens
 
 _BORDER_COLORS: dict[HandoffState, str] = {
@@ -88,6 +89,7 @@ class ScreenOverlayHUD(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
 
         self._handoff_state: HandoffState = "idle"
         self._navigation_mode: NavigationMode = "background"
@@ -119,6 +121,10 @@ class ScreenOverlayHUD(QWidget):
         self._fit_primary_screen()
 
     # ------------------------------------------------------------------ setup
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        configure_macos_floating_panel(self, click_through=True)
+
     def _fit_primary_screen(self) -> None:
         screen = QApplication.primaryScreen()
         if screen is not None:

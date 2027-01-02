@@ -37,7 +37,12 @@ from PySide6.QtWidgets import (
 from app.computer.handoff import HandoffController, HandoffState
 from app.computer.navigation_mode import NavigationMode
 from app.runtime import build_runtime, close_runtime
-from app.security.permissions import ApprovalMode, PermissionChecker
+from app.security.permissions import (
+    ApprovalMode,
+    PermissionCategory,
+    PermissionChecker,
+    format_approval_action_summary,
+)
 from app.ui.activity_panel import ActivityPanel
 from app.ui.components import (
     EditorialMessageWidget,
@@ -87,7 +92,7 @@ from app.voice.bilingual import LanguageMode
 from app.voice.commands import (
     classify_interruption,
     detect_handoff_command,
-    parse_voice_approval,
+    parse_voice_approval_intent,
     play_sound_cue,
 )
 from app.voice.coordinator import VoiceSessionCoordinator
@@ -148,6 +153,11 @@ class RivoMainWindow(QMainWindow):
         self.voice_coordinator: VoiceSessionCoordinator | None = None
         self._pending_approval = False
         self._pending_tool_name = ""
+        self._pending_approval_category = ""
+        self._pending_allow_task_trust = False
+        self._hud_was_visible_before_approval = False
+        self._hud_auto_shown_for_approval = False
+        self._approval_voice_worker_active = False
         self._force_quit = False
         self._bg_notice_shown = False
         self._screen_perms_ready = False
@@ -1111,6 +1121,9 @@ class RivoMainWindow(QMainWindow):
         # `finished_answer` is emitted just before the worker thread exits. Retry
         # wake resumption after Qt confirms the thread is no longer running.
         self._task_audio_blocked = False
+        if self._hud_auto_shown_for_approval and not self._hud_was_visible_before_approval:
+            self._hud_auto_shown_for_approval = False
+            self.hud.hide()
         self._maybe_resume_wake_daemon()
 
     def _pause_voice_for_work(self) -> None:
@@ -1175,6 +1188,24 @@ class RivoMainWindow(QMainWindow):
         preview = req.get("preview") or {}
         digest = str(req.get("digest") or "")
         reason = str(req.get("reason") or "")
+        category = str(req.get("category") or "")
+        allow_task_trust = bool(req.get("allow_task_trust", False))
+        self._pending_approval_category = category
+        self._pending_allow_task_trust = allow_task_trust
+
+        args_dict: dict[str, Any] = {}
+        try:
+            parsed_args = json.loads(args_json)
+            if isinstance(parsed_args, dict):
+                args_dict = parsed_args
+        except Exception:
+            pass
+        headline, detail = format_approval_action_summary(
+            tool_name,
+            args_dict,
+            preview if isinstance(preview, dict) else None,
+        )
+
         if preview:
             lines = [summary] if summary != args_json and summary.strip() else []
             for key, value in preview.items():
@@ -1199,8 +1230,22 @@ class RivoMainWindow(QMainWindow):
         else:
             self.approval_banner.show_request(tool_name, summary, allow_trust=allow_trust)
         self.activity_panel.set_status("waiting_approval", "Waiting Approval")
-        self.tasks_view.set_active_task_state(status="waiting_approval", step_text=f"Waiting approval: {tool_name}")
-        self._set_voice_visual_state("approval", f"Allow {tool_name}?")
+        self.tasks_view.set_active_task_state(status="waiting_approval", step_text=f"Waiting approval: {headline}")
+
+        # Pop up the non-activating Floating Approval Overlay above ALL apps (Discord, Chrome, etc.)
+        # so the user NEVER has to switch back to Rivo's main window to review or approve!
+        if not self._hud_auto_shown_for_approval:
+            self._hud_was_visible_before_approval = self.hud.isVisible()
+            if not self._hud_was_visible_before_approval:
+                self._hud_auto_shown_for_approval = True
+        self.hud.show_approval_prompt(
+            headline=headline,
+            detail=detail,
+            allow_task_trust=allow_task_trust,
+            voice_listening=not self._mic_disabled_by_user,
+        )
+        self.voice_bar.set_voice_state("approval", f"{headline} — say Approve or Deny")
+
         if self.voice_coordinator is not None:
             pending_digest = digest or f"ui_{tool_name}"
 
@@ -1210,20 +1255,80 @@ class RivoMainWindow(QMainWindow):
 
             self.voice_coordinator.set_pending_approval(
                 tool=tool_name,
-                preview=dict(preview) if isinstance(preview, dict) else {"summary": summary},
+                preview=dict(preview) if isinstance(preview, dict) else {"summary": summary, "headline": headline},
                 digest=pending_digest,
+                allow_task_trust=allow_task_trust,
                 on_approve=lambda _d: self._resolve_approval(True),
+                on_approve_task=lambda _d: self._resolve_approval(True, trust_task=True),
                 on_deny=lambda: self._resolve_approval(False),
                 on_revise=_revise_from_voice,
             )
+
+        spoken_prompt = (
+            f"{headline}. Say approve, allow task, or deny."
+            if allow_task_trust
+            else f"{headline}. Say approve or deny."
+        )
         if self.speaker.enabled:
-            self.speaker.speak(f"Approval required for {tool_name.replace('_', ' ')}. Say approve or deny, or click the banner.")
-        elif (
-            self._wake_enabled
-            and not self._mic_disabled_by_user
-            and os.getenv("QT_QPA_PLATFORM") != "offscreen"
-        ):
-            self.wake_daemon.resume()
+            if (
+                self._wake_enabled
+                and self._barge_in_enabled
+                and not self._mic_disabled_by_user
+                and os.getenv("QT_QPA_PLATFORM") != "offscreen"
+            ):
+                self.wake_daemon.set_approval_listening(True)
+                self.wake_daemon.enter_barge_in_mode()
+            self.speaker.speak(spoken_prompt)
+        else:
+            self._start_hands_free_approval_listening()
+
+    def _start_hands_free_approval_listening(self) -> None:
+        """Automatically arm hands-free voice approval without needing wake word or app switching."""
+        if not self._pending_approval or self._mic_disabled_by_user:
+            return
+        self.voice_session.activate(user_command=f"approve {self._pending_tool_name}")
+        hint = (
+            'Listening · Say "Approve", "Allow task", or "Deny"'
+            if self._pending_allow_task_trust
+            else 'Listening · Say "Approve", "Send", or "Deny"'
+        )
+        self.hud.set_voice_state("approval", hint)
+        self.voice_bar.set_voice_state("approval", hint)
+
+        if os.getenv("QT_QPA_PLATFORM") == "offscreen":
+            return
+
+        if self._wake_enabled and self.wake_daemon.is_running:
+            self.wake_daemon.set_approval_listening(True)
+            return
+
+        # Fallback for Push-to-Talk mode (wake daemon off): start a hands-free listener automatically
+        if self._voice_worker is not None and self._voice_worker.isRunning():
+            return
+        self._approval_voice_worker_active = True
+        self.voice_fsm.force_claim_mic("approval_listen")
+        self.voice_fsm.transition("listening", "Hands-free approval listening")
+        self._voice_worker = VoiceListenerWorker(
+            self.recognizer,
+            hands_free=True,
+            wake_daemon=self.wake_daemon,
+        )
+        self._voice_worker.level_updated.connect(lambda r: (self.voice_bar.set_level(r), self.hud.set_level(r)))
+        self._voice_worker.partial_transcript.connect(lambda t: self.hud.set_voice_state("approval", f"Heard: {t}"))
+        self._voice_worker.final_transcript.connect(self._on_voice_final)
+        self._voice_worker.voice_error.connect(self._on_voice_error)
+        self._voice_worker.finished.connect(self._on_voice_worker_finished)
+        self._voice_worker.start()
+
+    def _stop_hands_free_approval_listening(self) -> None:
+        if self._approval_voice_worker_active:
+            self._approval_voice_worker_active = False
+            if self._voice_worker is not None and self._voice_worker.isRunning():
+                self._voice_worker.cancel_immediately()
+            self.voice_fsm.release_mic("approval_listen")
+        self.wake_daemon.set_approval_listening(False)
+        if self._wake_enabled and self._worker is not None and self._worker.isRunning():
+            self.wake_daemon.pause()
 
     def _on_approval_revision_requested(self, revision_note: str) -> None:
         """Invalidate the pending send approval and redirect the agent with the user's revision."""
@@ -1241,17 +1346,35 @@ class RivoMainWindow(QMainWindow):
             self._rt["permissions"].trust_tool(self._pending_tool_name)
         self._resolve_approval(True)
 
-    def _resolve_approval(self, approved: bool) -> None:
+    def _resolve_approval(self, approved: bool, *, trust_task: bool = False) -> None:
         if not self._pending_approval:
             return
+        category = self._pending_approval_category
+        allow_task_trust = self._pending_allow_task_trust
         self._pending_approval = False
         self._pending_tool_name = ""
+        self._pending_approval_category = ""
+        self._pending_allow_task_trust = False
+
+        if approved and trust_task and allow_task_trust and category:
+            perms = self._rt.get("permissions")
+            if perms is not None:
+                cat_typed: PermissionCategory = category  # type: ignore[assignment]
+                perms.trust_category_for_task(cat_typed)
+
         if self.voice_coordinator is not None:
             self.voice_coordinator.clear_pending_approval()
+        self._stop_hands_free_approval_listening()
         self.speaker.stop()
         self.approval_banner.clear_request()
+        self.hud.clear_approval_prompt()
         self.activity_panel.set_status("running", "Running" if approved else "Denied")
-        self._set_voice_visual_state("executing" if approved else "interrupted", "Approved — executing…" if approved else "Action denied")
+        status_note = (
+            "Allowed for this task — executing…"
+            if (approved and trust_task and allow_task_trust)
+            else ("Approved — executing…" if approved else "Action denied")
+        )
+        self._set_voice_visual_state("executing" if approved else "interrupted", status_note)
         handoff: HandoffController | None = self._rt.get("handoff")
         if handoff is not None:
             handoff.exit_approval_wait()
@@ -1272,6 +1395,7 @@ class RivoMainWindow(QMainWindow):
         self.hud.mute_toggled.connect(self._on_mute_toggled)
         self.hud.open_window_requested.connect(self._bring_to_front)
         self.hud.approval_decided.connect(self._resolve_approval)
+        self.hud.approval_task_trusted.connect(lambda: self._resolve_approval(True, trust_task=True))
         self.hud.takeover_requested.connect(self._on_takeover_requested)
         self.hud.resume_requested.connect(self._on_resume_requested)
         self.hud.cancel_requested.connect(self._on_cancel_task_requested)
@@ -1578,19 +1702,27 @@ class RivoMainWindow(QMainWindow):
         if not explicit_steer and not self._pending_approval and self._voice_input_blocked():
             return
 
-        # 1. Active approval banner: support approve, deny, AND live voice draft revision!
+        # 1. Active approval banner / floating overlay: support approve, allow task, deny, AND live voice revision!
         if self._pending_approval:
             if self.voice_coordinator is not None and self.voice_coordinator.pending_approval() is not None:
                 outcome = self.voice_coordinator.finalize_utterance(cleaned, push_to_talk=True)
-                if outcome.action in {"approval_approved", "approval_denied", "approval_revised"}:
+                if outcome.action in {
+                    "approval_approved",
+                    "approval_task_approved",
+                    "approval_denied",
+                    "approval_revised",
+                }:
                     return
-                self._set_voice_visual_state("approval", "Say approve, deny, or tell me what to revise.")
+                self._set_voice_visual_state("approval", "Say approve, send, allow task, deny, or revise.")
                 return
-            verdict = parse_voice_approval(cleaned)
-            if verdict in {"approve", "deny"}:
-                self._resolve_approval(verdict == "approve")
+            intent = parse_voice_approval_intent(cleaned)
+            if intent == "approve_task":
+                self._resolve_approval(True, trust_task=True)
                 return
-            self._set_voice_visual_state("approval", "Say approve, deny, or tell me what to revise.")
+            if intent in {"approve", "deny"}:
+                self._resolve_approval(intent == "approve")
+                return
+            self._set_voice_visual_state("approval", "Say approve, send, allow task, deny, or revise.")
             return
 
         # 2. Ignore casual backchannels during active execution ("uh-huh", "yeah", "تمام")
@@ -1698,12 +1830,16 @@ class RivoMainWindow(QMainWindow):
 
     def _on_voice_final(self, transcript: str) -> None:
         self._set_talk_btn_listening(False)
-        self.voice_fsm.release_mic("push_to_talk")
+        was_approval_worker = self._approval_voice_worker_active
+        self._approval_voice_worker_active = False
+        self.voice_fsm.release_mic("approval_listen" if was_approval_worker else "push_to_talk")
         if self._mic_disabled_by_user:
             return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
-            if self._worker is not None and self._worker.isRunning():
+            if self._pending_approval:
+                self._set_voice_visual_state("approval", "Still waiting — say Approve or click the overlay.")
+            elif self._worker is not None and self._worker.isRunning():
                 self._set_voice_visual_state("executing", "Task still running")
             else:
                 self.voice_fsm.transition("idle", "No speech detected")
@@ -1759,15 +1895,9 @@ class RivoMainWindow(QMainWindow):
             self.voice_session.touch()
             if self._wake_enabled and self._barge_in_enabled and self.wake_daemon.mode == "barge_in":
                 self.wake_daemon.exit_barge_in_mode()
-            # If waiting for voice approval, keep listening armed right after TTS finishes!
-            if (
-                self._pending_approval
-                and self._wake_enabled
-                and not self._mic_disabled_by_user
-                and os.getenv("QT_QPA_PLATFORM") != "offscreen"
-            ):
-                self.wake_daemon.resume()
-                self._set_voice_visual_state("approval", f"Allow {self._pending_tool_name}? Say approve, deny, or revise.")
+            # If waiting for voice approval, immediately arm hands-free approval listening!
+            if self._pending_approval and not self._mic_disabled_by_user:
+                self._start_hands_free_approval_listening()
                 return
             # Wake listening resumes through _maybe_resume_wake_daemon only after
             # the task worker has exited and only when the user has not muted mic.
