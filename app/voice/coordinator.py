@@ -29,6 +29,7 @@ from app.voice.bilingual import detect_language_profile, normalize_bilingual_tra
 from app.voice.commands import classify_interruption, parse_voice_approval
 from app.voice.longform import reconcile_overlap
 from app.voice.personality import VoicePersonality, VoicePersonalityStore
+from app.voice.semantic_vad import is_backchannel_filler, parse_navigation_mode_voice
 from app.voice.speaker import VerificationResult
 from app.voice.state_machine import VoiceStateMachine
 from app.voice.wake import extract_wake_command, is_trivial_noise
@@ -41,6 +42,7 @@ TurnAction = Literal[
     "barge_in_cancelled",
     "paused",
     "redirected",
+    "mode_switched",
     "ignored",
     "stale_rejected",
     "incomplete_ignored",
@@ -377,6 +379,39 @@ class VoiceSessionCoordinator:
             )
 
         command = decision.cleaned_command or merged
+
+        # 2b. Backchannel filler guard during active agent execution ("uh-huh", "yeah", "تمام")
+        if (
+            self.handoff is not None
+            and self.handoff.state == "agent_acting"
+            and is_backchannel_filler(command)
+        ):
+            return VoiceTurnOutcome(
+                action="ignored",
+                generation=gen,
+                transcript=command,
+                language=decision.language,
+                reason="backchannel_during_execution",
+                decision=decision,
+            )
+
+        # 2c. Instant SkyDive navigation mode switching ("guide mode", "drive mode", ...)
+        target_nav_mode = parse_navigation_mode_voice(command)
+        if target_nav_mode is not None:
+            if self.handoff is not None:
+                self.handoff.set_navigation_mode(target_nav_mode, reason="switched by voice command")
+            mode_reply = f"Switched to {target_nav_mode} mode."
+            self.fsm.transition("idle", f"nav_mode:{target_nav_mode}")
+            return VoiceTurnOutcome(
+                action="mode_switched",
+                generation=gen,
+                transcript=command,
+                language=decision.language,
+                reason=f"navigation_mode:{target_nav_mode}",
+                response=mode_reply,
+                spoken_text=mode_reply,
+                decision=decision,
+            )
 
         # 3. Check barge-in / pause / live redirect
         interruption = classify_interruption(command)

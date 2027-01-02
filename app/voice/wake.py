@@ -36,7 +36,7 @@ from app.voice.addressing import (
 from app.voice.asr import AppleSpeechFileBackend, HybridASREngine
 from app.voice.audio_pipeline import read_wav_pcm16
 from app.voice.bilingual import LanguageMode, normalize_bilingual_transcript
-from app.voice.commands import classify_interruption
+from app.voice.commands import classify_interruption, detect_approval_command
 from app.voice.freefall.early import EarlyTranscriber
 from app.voice.freefall.utterance import clean_transcript, heard_speech
 from app.voice.speaker import (
@@ -668,13 +668,18 @@ class WakeWordDaemon:
                         if self._echo_checker is not None and self._echo_checker(ev.text):
                             continue
                         intr = classify_interruption(ev.text)
+                        approval_hit = detect_approval_command(ev.text)
                         wake_hit = extract_wake_command(
                             ev.text,
                             require_prefix=False,
                             sensitivity=self.wake_sensitivity,
                             custom_wake_word=self.custom_wake_word,
                         )
-                        if (intr.kind != "none" or wake_hit is not None) and self._on_barge_in is not None:
+                        if (
+                            intr.kind != "none"
+                            or wake_hit is not None
+                            or approval_hit is not None
+                        ) and self._on_barge_in is not None:
                             self._on_barge_in(ev.text)
                     elif ev.type in {"utterance", "wake"}:
                         if self.is_paused:
