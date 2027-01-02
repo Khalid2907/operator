@@ -70,11 +70,11 @@ class InstantCommandTests(unittest.TestCase):
         d = _FakeDesktop()
         r = self.run_phrase("next tab", d)
         self.assertIsNotNone(r)
-        self.assertEqual(d.calls, [("press", "tab", ["command"])])
+        self.assertEqual(d.calls, [("press", "tab", ["control"])])
 
         d2 = _FakeDesktop()
         self.run_phrase("previous tab", d2)
-        self.assertEqual(d2.calls, [("press", "tab", ["command", "shift"])])
+        self.assertEqual(d2.calls, [("press", "tab", ["control", "shift"])])
 
     def test_zoom(self) -> None:
         d = _FakeDesktop()
