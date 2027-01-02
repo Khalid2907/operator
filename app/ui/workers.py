@@ -54,14 +54,21 @@ class AgentWorker(QThread):
     finished_answer = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, agent: Any, goal: str) -> None:
+    def __init__(self, agent: Any, goal: str, *, voice_origin: bool = False) -> None:
         super().__init__()
         self.agent = agent
         self.goal = goal
+        self.voice_origin = voice_origin
 
     def run(self) -> None:
         try:
-            answer = self.agent.run(self.goal)
+            if self.voice_origin:
+                try:
+                    answer = self.agent.run(self.goal, voice_origin=True)
+                except TypeError:
+                    answer = self.agent.run(self.goal)
+            else:
+                answer = self.agent.run(self.goal)
             self.finished_answer.emit(answer)
         except Exception as exc:
             self.failed.emit(str(exc))

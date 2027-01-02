@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +90,9 @@ from app.voice.commands import (
     parse_voice_approval,
     play_sound_cue,
 )
+from app.voice.coordinator import VoiceSessionCoordinator
 from app.voice.fast_path import normalize_voice_transcript, try_instant_command
+from app.voice.semantic_vad import is_backchannel_filler, parse_navigation_mode_voice
 from app.voice.speaker import SpeakerVerifier
 from app.voice.state_machine import VoiceStateMachine, VoiceStateTransition
 from app.voice.stt import MacOSSpeechRecognizer
@@ -140,7 +143,9 @@ class RivoMainWindow(QMainWindow):
         self._voice_worker: VoiceListenerWorker | None = None
         self._mic_disabled_by_user = False
         self._task_audio_blocked = False
+        self._last_esc_ts: float = 0.0
         self._rt: dict[str, Any] = {}
+        self.voice_coordinator: VoiceSessionCoordinator | None = None
         self._pending_approval = False
         self._pending_tool_name = ""
         self._force_quit = False
@@ -220,6 +225,7 @@ class RivoMainWindow(QMainWindow):
             rate_wpm=int(prefs.get("rate_wpm", 195)),
             on_state_change=self.speaker_bridge.speaking_changed.emit,
         )
+        self._bind_voice_coordinator()
         self.recognizer = MacOSSpeechRecognizer(
             locale=str(prefs.get("locale", "en-US")),
             silence_seconds=float(prefs.get("silence_endpoint_s", 2.0)),
@@ -312,6 +318,40 @@ class RivoMainWindow(QMainWindow):
         handoff: HandoffController | None = self._rt.get("handoff")
         if handoff is not None:
             handoff.set_state_callback(self.handoff_bridge.state_changed.emit)
+        self._bind_voice_coordinator()
+
+    def _bind_voice_coordinator(self) -> None:
+        coord: VoiceSessionCoordinator | None = self._rt.get("voice_coordinator")
+        self.voice_coordinator = coord
+        if coord is None:
+            return
+        if hasattr(self, "voice_fsm"):
+            coord.fsm = self.voice_fsm
+        if hasattr(self, "speaker"):
+            coord.speaker = self.speaker
+        if hasattr(self, "_speak_replies"):
+            coord.personality.speak_replies = self._speak_replies
+
+    def _trigger_screen_prefetch(self) -> None:
+        prefetcher = self._rt.get("prefetcher")
+        if prefetcher is None:
+            return
+        if os.getenv("QT_QPA_PLATFORM") == "offscreen" and not getattr(prefetcher, "_allow_in_offscreen", False):
+            return
+        try:
+            prefetcher.trigger_async()
+        except Exception:
+            pass
+
+    def _apply_navigation_mode(self, mode: NavigationMode, *, reason: str = "switched by voice command") -> None:
+        handoff: HandoffController | None = self._rt.get("handoff")
+        if handoff is not None:
+            handoff.set_navigation_mode(mode, reason=reason)
+        label = {"dry-run": "Dry-run", "background": "Background", "drive": "Drive", "guide": "Guide"}[mode]
+        if hasattr(self, "mode_btn"):
+            self.mode_btn.setText(label)
+        self.overlay.set_navigation_mode(mode)
+        play_sound_cue("click")
 
     def _close_runtime(self) -> None:
         close_runtime(self._rt)
@@ -856,7 +896,7 @@ class RivoMainWindow(QMainWindow):
     def _on_resume_checkpoint(self) -> None:
         self._run_quick_prompt("continue where you stopped")
 
-    def _on_send_clicked(self) -> None:
+    def _on_send_clicked(self, *, voice_origin: bool = False) -> None:
         raw_goal = self.prompt_input.text().strip()
         if not raw_goal and not self._pending_attachments:
             return
@@ -896,18 +936,30 @@ class RivoMainWindow(QMainWindow):
         self._append_message_widget("user", display_goal, attachments=[Path(a).name for a in attachments])
         self._turn_tools_buffer = []
 
-        # Zero-LLM instant fast-path
+        # Zero-LLM instant fast-path (SkyDive/Freefall reflex grammar)
         instant = try_instant_command(
             goal_for_agent,
             desktop=self._rt.get("desktop_ctrl"),
             perception=self._rt.get("perception"),
             permissions=self._rt.get("permissions"),
+            handoff=self._rt.get("handoff"),
+            prefetcher=self._rt.get("prefetcher"),
         )
         if instant is not None:
-            if instant.get("action") == "instant_handoff_check":
+            action = str(instant.get("action") or "")
+            if action == "instant_handoff_check":
                 self._refresh_screen_permission_badge()
+            elif action == "instant_navigation_mode":
+                mode_val = str(instant.get("mode") or "background")
+                nav_map: dict[str, NavigationMode] = {
+                    "dry-run": "dry-run",
+                    "background": "background",
+                    "drive": "drive",
+                    "guide": "guide",
+                }
+                self._apply_navigation_mode(nav_map.get(mode_val, "background"), reason="switched by voice command")
             self._active_assistant_msg = self._append_message_widget("assistant", "")
-            self._active_assistant_msg.add_tool_activity(str(instant["action"]), ok=True, verified=True, duration_ms=0)
+            self._active_assistant_msg.add_tool_activity(action, ok=True, verified=True, duration_ms=0)
             self._on_agent_finished(str(instant["answer"]))
             return
 
@@ -924,13 +976,14 @@ class RivoMainWindow(QMainWindow):
         self.status_label.setText("Working…")
         self._set_voice_visual_state("understanding", display_goal)
 
-        self._worker = AgentWorker(self._rt["agent"], goal_for_agent)
+        self._worker = AgentWorker(self._rt["agent"], goal_for_agent, voice_origin=voice_origin)
         self._worker.event_emitted.connect(self._on_agent_event)
         self._worker.finished_answer.connect(self._on_agent_finished)
         self._worker.failed.connect(self._on_agent_failed)
         self._worker.finished.connect(self._on_worker_thread_finished)
-        # The command is now fixed. Release the microphone so ambient speech cannot
-        # be interpreted as a redirect, correction, approval, or second command.
+        # Pause ambient open-mic during execution so room chatter does not inject false
+        # commands, while intentional Push-to-Talk (Steer / Ctrl+Space), explicit barge-in,
+        # and pending-approval voice responses remain live!
         self._task_audio_blocked = True
         self._pause_voice_for_work()
         self._worker.start()
@@ -943,6 +996,8 @@ class RivoMainWindow(QMainWindow):
                 status="running",
                 step_text=f"Plan progress: {event.get('completed', 0)}/{event.get('total', 0)} steps",
             )
+            if self.voice_coordinator is not None and self._speak_replies and self.speaker.enabled:
+                self.voice_coordinator.handle_agent_event(event)
         elif etype == "tool_call":
             step = int(event.get("step", 1))
             tool = str(event.get("tool", ""))
@@ -974,6 +1029,13 @@ class RivoMainWindow(QMainWindow):
                 )
         elif etype == "recovery":
             self.activity_panel.add_recovery(event)
+            if self.voice_coordinator is not None and self._speak_replies and self.speaker.enabled:
+                self.voice_coordinator.handle_agent_event(event)
+        elif etype == "redirect":
+            instr = str(event.get("instruction") or "").strip()
+            if instr:
+                self._set_voice_visual_state("executing", f"Steering: {instr[:72]}")
+                self.tasks_view.set_active_task_state(status="running", step_text=f"Redirected: {instr[:96]}")
         elif etype == "verification":
             self.activity_panel.set_verification(event)
             self.tasks_view.set_active_task_state(
@@ -1139,8 +1201,29 @@ class RivoMainWindow(QMainWindow):
         self.activity_panel.set_status("waiting_approval", "Waiting Approval")
         self.tasks_view.set_active_task_state(status="waiting_approval", step_text=f"Waiting approval: {tool_name}")
         self._set_voice_visual_state("approval", f"Allow {tool_name}?")
+        if self.voice_coordinator is not None:
+            pending_digest = digest or f"ui_{tool_name}"
+
+            def _revise_from_voice(note: str, prev: dict[str, Any]) -> tuple[dict[str, Any], str]:
+                self._on_approval_revision_requested(note)
+                return ({**prev, "revision_note": note}, f"{pending_digest}_rev")
+
+            self.voice_coordinator.set_pending_approval(
+                tool=tool_name,
+                preview=dict(preview) if isinstance(preview, dict) else {"summary": summary},
+                digest=pending_digest,
+                on_approve=lambda _d: self._resolve_approval(True),
+                on_deny=lambda: self._resolve_approval(False),
+                on_revise=_revise_from_voice,
+            )
         if self.speaker.enabled:
             self.speaker.speak(f"Approval required for {tool_name.replace('_', ' ')}. Say approve or deny, or click the banner.")
+        elif (
+            self._wake_enabled
+            and not self._mic_disabled_by_user
+            and os.getenv("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            self.wake_daemon.resume()
 
     def _on_approval_revision_requested(self, revision_note: str) -> None:
         """Invalidate the pending send approval and redirect the agent with the user's revision."""
@@ -1163,6 +1246,8 @@ class RivoMainWindow(QMainWindow):
             return
         self._pending_approval = False
         self._pending_tool_name = ""
+        if self.voice_coordinator is not None:
+            self.voice_coordinator.clear_pending_approval()
         self.speaker.stop()
         self.approval_banner.clear_request()
         self.activity_panel.set_status("running", "Running" if approved else "Denied")
@@ -1383,6 +1468,7 @@ class RivoMainWindow(QMainWindow):
         if self._voice_worker is not None and self._voice_worker.isRunning():
             return
         if text.strip():
+            self._trigger_screen_prefetch()
             self._set_voice_visual_state("transcribing", text)
 
     def _on_live_utterance(self, transcript: str) -> None:
@@ -1411,6 +1497,8 @@ class RivoMainWindow(QMainWindow):
         self.wake_bridge.fsm_state_changed.emit(ev.new_state, ev.reason)
 
     def _on_fsm_state_changed(self, state: str, reason: str) -> None:
+        if state in {"wake_word_detected", "speech_detected"}:
+            self._trigger_screen_prefetch()
         if state in {"wake_word_detected", "speech_detected", "finalizing"}:
             self._set_voice_visual_state(state, reason)
 
@@ -1433,16 +1521,25 @@ class RivoMainWindow(QMainWindow):
         self.voice_bar.set_speaker_context(text, status)
 
     def _on_barge_in_received(self, transcript: str) -> None:
-        """Real-time spoken barge-in during TTS or active execution ('Stop', 'Wait', 'استنى', 'Stop, change the plan')."""
-        if self._voice_input_blocked():
+        """Real-time spoken barge-in during TTS, active execution, or pending approval."""
+        if self._mic_disabled_by_user:
             return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
             return
+        # Never let casual backchannel fillers ("uh-huh", "yeah", "تمام") interrupt active work
+        # unless a confirmation banner is explicitly waiting for a yes/no response.
+        if not self._pending_approval and is_backchannel_filler(cleaned):
+            return
         self.speaker.stop()
+        if self._pending_approval:
+            self._route_spoken_command(cleaned, explicit_steer=True)
+            return
         intr = classify_interruption(cleaned)
         if intr.kind == "cancel":
             self.voice_fsm.interrupt(f"Barge-in cancel: {cleaned}")
+            if self.voice_coordinator is not None:
+                self.voice_coordinator.handle_barge_in(f"Barge-in cancel: {cleaned}")
             self._on_cancel_task_requested()
             return
         if intr.kind == "pause":
@@ -1455,22 +1552,59 @@ class RivoMainWindow(QMainWindow):
             return
         if intr.kind == "correction" and intr.replacement_command:
             self.voice_fsm.interrupt(f"Correction: {intr.replacement_command}")
+            handoff_c: HandoffController | None = self._rt.get("handoff")
+            if (
+                self._worker is not None
+                and self._worker.isRunning()
+                and handoff_c is not None
+                and (handoff_c.is_acting() or handoff_c.is_paused())
+            ):
+                handoff_c.inject_redirect(intr.replacement_command)
+                if handoff_c.is_paused():
+                    handoff_c.resume_agent_control()
+                self._append_message_widget("user", f"[Voice Steer] {intr.replacement_command}")
+                self._set_voice_visual_state("executing", f"Steering: {intr.replacement_command[:72]}")
+                return
             if self._worker is not None and self._worker.isRunning():
                 self._on_cancel_task_requested()
-            self._route_spoken_command(intr.replacement_command)
+            self._route_spoken_command(intr.replacement_command, explicit_steer=True)
             return
-        self._route_spoken_command(cleaned)
+        self._route_spoken_command(cleaned, explicit_steer=True)
 
-    def _route_spoken_command(self, cleaned: str) -> None:
-        if self._voice_input_blocked():
+    def _route_spoken_command(self, cleaned: str, *, explicit_steer: bool = False) -> None:
+        if self._mic_disabled_by_user:
             return
+        worker_running = self._worker is not None and self._worker.isRunning()
+        if not explicit_steer and not self._pending_approval and self._voice_input_blocked():
+            return
+
+        # 1. Active approval banner: support approve, deny, AND live voice draft revision!
         if self._pending_approval:
+            if self.voice_coordinator is not None and self.voice_coordinator.pending_approval() is not None:
+                outcome = self.voice_coordinator.finalize_utterance(cleaned, push_to_talk=True)
+                if outcome.action in {"approval_approved", "approval_denied", "approval_revised"}:
+                    return
+                self._set_voice_visual_state("approval", "Say approve, deny, or tell me what to revise.")
+                return
             verdict = parse_voice_approval(cleaned)
             if verdict in {"approve", "deny"}:
                 self._resolve_approval(verdict == "approve")
                 return
+            self._set_voice_visual_state("approval", "Say approve, deny, or tell me what to revise.")
+            return
 
-        # Structured bilingual interruption & correction classifier (pure cancel / pause / pivot)
+        # 2. Ignore casual backchannels during active execution ("uh-huh", "yeah", "تمام")
+        if worker_running and not explicit_steer and is_backchannel_filler(cleaned):
+            return
+
+        # 3. Instant SkyDive navigation mode switching works even mid-task ("guide mode", "drive mode")
+        nav_mode = parse_navigation_mode_voice(cleaned)
+        if nav_mode is not None:
+            self._apply_navigation_mode(nav_mode, reason="switched by voice command")
+            self._set_voice_visual_state("listening" if not worker_running else "executing", f"Mode: {nav_mode.title()}")
+            return
+
+        # 4. Structured bilingual interruption & correction classifier (pure cancel / pause / pivot)
         intr = classify_interruption(cleaned)
         if intr.kind == "cancel":
             self.voice_fsm.interrupt(f"Cancel: {cleaned}")
@@ -1487,7 +1621,15 @@ class RivoMainWindow(QMainWindow):
         if intr.kind == "correction" and intr.replacement_command:
             self.speaker.stop()
             self.voice_fsm.interrupt(f"Pivot: {intr.replacement_command}")
-            if self._worker is not None and self._worker.isRunning():
+            handoff_corr: HandoffController | None = self._rt.get("handoff")
+            if worker_running and handoff_corr is not None and (handoff_corr.is_acting() or handoff_corr.is_paused()):
+                handoff_corr.inject_redirect(intr.replacement_command)
+                if handoff_corr.is_paused():
+                    handoff_corr.resume_agent_control()
+                self._append_message_widget("user", f"[Voice Steer] {intr.replacement_command}")
+                self._set_voice_visual_state("executing", f"Steering: {intr.replacement_command[:72]}")
+                return
+            if worker_running:
                 self._on_cancel_task_requested()
             cleaned = intr.replacement_command
 
@@ -1495,7 +1637,7 @@ class RivoMainWindow(QMainWindow):
             return
 
         handoff: HandoffController | None = self._rt.get("handoff")
-        if handoff is not None and (handoff.is_acting() or handoff.is_paused()):
+        if handoff is not None and (handoff.is_acting() or handoff.is_paused() or worker_running):
             h_cmd = detect_handoff_command(cleaned)
             if h_cmd == "takeover":
                 handoff.human_takeover(f"Voice takeover ('{cleaned}')")
@@ -1507,15 +1649,17 @@ class RivoMainWindow(QMainWindow):
                 self._on_cancel_task_requested()
                 return
             handoff.inject_redirect(cleaned)
+            if handoff.is_paused():
+                handoff.resume_agent_control()
+            self._append_message_widget("user", f"[Voice Steer] {cleaned}")
+            self._set_voice_visual_state("executing", f"Steering: {cleaned[:72]}")
             return
 
         self.voice_fsm.transition("understanding", cleaned[:80])
         self.prompt_input.setText(cleaned)
-        self._on_send_clicked()
+        self._on_send_clicked(voice_origin=True)
 
     def _on_talk_toggled(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            return
         self._mic_disabled_by_user = False
         self.voice_bar.set_listening_disabled(False)
         if self.speaker.is_speaking:
@@ -1525,11 +1669,18 @@ class RivoMainWindow(QMainWindow):
             return
         if self._wake_enabled:
             self.wake_daemon.pause()
+        self._trigger_screen_prefetch()
+        worker_running = self._worker is not None and self._worker.isRunning()
         self.voice_fsm.force_claim_mic("push_to_talk")
-        self.voice_fsm.transition("listening", "Push-to-Talk active")
+        self.voice_fsm.transition("listening", "Push-to-Talk Steer" if worker_running else "Push-to-Talk active")
         play_sound_cue("start")
         self._set_talk_btn_listening(True)
-        self._set_voice_visual_state("listening", "Listening…")
+        if self._pending_approval:
+            self._set_voice_visual_state("listening", "Listening for approval or revision…")
+        elif worker_running:
+            self._set_voice_visual_state("listening", "Listening to steer active task…")
+        else:
+            self._set_voice_visual_state("listening", "Listening…")
         self._voice_worker = VoiceListenerWorker(
             self.recognizer,
             hands_free=self._auto_send_voice,
@@ -1550,16 +1701,16 @@ class RivoMainWindow(QMainWindow):
         self.voice_fsm.release_mic("push_to_talk")
         if self._mic_disabled_by_user:
             return
-        if self._worker is not None and self._worker.isRunning():
-            self._maybe_resume_wake_daemon()
-            return
         cleaned = normalize_voice_transcript(transcript)
         if not cleaned:
-            self.voice_fsm.transition("idle", "No speech detected")
-            self._set_voice_visual_state("idle", "No speech detected. Press Talk to try again.")
+            if self._worker is not None and self._worker.isRunning():
+                self._set_voice_visual_state("executing", "Task still running")
+            else:
+                self.voice_fsm.transition("idle", "No speech detected")
+                self._set_voice_visual_state("idle", "No speech detected. Press Talk to try again.")
             self._maybe_resume_wake_daemon()
             return
-        self._route_spoken_command(cleaned)
+        self._route_spoken_command(cleaned, explicit_steer=True)
         self._maybe_resume_wake_daemon()
 
     def _on_voice_error(self, msg: str) -> None:
@@ -1573,7 +1724,11 @@ class RivoMainWindow(QMainWindow):
         self._maybe_resume_wake_daemon()
 
     def _voice_input_blocked(self) -> bool:
-        return self._mic_disabled_by_user or self._task_audio_blocked or (self._worker is not None and self._worker.isRunning())
+        if self._mic_disabled_by_user:
+            return True
+        if self._pending_approval:
+            return False
+        return self._task_audio_blocked or (self._worker is not None and self._worker.isRunning())
 
     def _on_stop_listening_clicked(self) -> None:
         """Hard-disable voice input until the user explicitly presses Talk."""
@@ -1595,10 +1750,25 @@ class RivoMainWindow(QMainWindow):
         if speaking:
             self.voice_fsm.transition("speaking", "Speaking reply")
             if self._wake_enabled:
-                self.wake_daemon.pause()
+                if self._barge_in_enabled and not self._mic_disabled_by_user and os.getenv("QT_QPA_PLATFORM") != "offscreen":
+                    self.wake_daemon.enter_barge_in_mode()
+                else:
+                    self.wake_daemon.pause()
             self._set_voice_visual_state("speaking", "Speaking. Press Stop or Esc to interrupt.")
         else:
             self.voice_session.touch()
+            if self._wake_enabled and self._barge_in_enabled and self.wake_daemon.mode == "barge_in":
+                self.wake_daemon.exit_barge_in_mode()
+            # If waiting for voice approval, keep listening armed right after TTS finishes!
+            if (
+                self._pending_approval
+                and self._wake_enabled
+                and not self._mic_disabled_by_user
+                and os.getenv("QT_QPA_PLATFORM") != "offscreen"
+            ):
+                self.wake_daemon.resume()
+                self._set_voice_visual_state("approval", f"Allow {self._pending_tool_name}? Say approve, deny, or revise.")
+                return
             # Wake listening resumes through _maybe_resume_wake_daemon only after
             # the task worker has exited and only when the user has not muted mic.
             if self._mic_disabled_by_user:
@@ -1696,17 +1866,40 @@ class RivoMainWindow(QMainWindow):
         self.tasks_view.refresh()
 
     def _on_interrupt(self) -> None:
+        now = time.monotonic()
+        is_double_esc = (now - self._last_esc_ts) <= 1.0
+        self._last_esc_ts = now
+
         self.speaker.stop()
+        handoff: HandoffController | None = self._rt.get("handoff")
+        worker_running = self._worker is not None and self._worker.isRunning()
+
+        # SkyDive Hardware Kill Switch: double-press Esc within 1.0 s immediately hard-stops
+        # any running task, voice listener, or pending approval and strips screen control.
+        if is_double_esc and (
+            worker_running
+            or self._pending_approval
+            or (handoff is not None and (handoff.is_acting() or handoff.is_paused()))
+            or (self._voice_worker is not None and self._voice_worker.isRunning())
+        ):
+            if self._voice_worker is not None and self._voice_worker.isRunning():
+                self._voice_worker.cancel_immediately()
+                self._set_talk_btn_listening(False)
+            self._on_cancel_task_requested()
+            self.overlay.set_handoff_state("idle", "")
+            self._set_voice_visual_state("interrupted", "Emergency stop (double Esc) — you have full control")
+            self._maybe_resume_wake_daemon()
+            return
+
         if self._voice_worker is not None and self._voice_worker.isRunning():
             self._voice_worker.cancel_immediately()
             self._set_talk_btn_listening(False)
             self._set_voice_visual_state("interrupted", "Listening cancelled")
             self._maybe_resume_wake_daemon()
             return
-        handoff: HandoffController | None = self._rt.get("handoff")
         if handoff is not None:
             if handoff.is_acting():
-                handoff.human_takeover("Paused via Esc — you have control")
+                handoff.human_takeover("Paused via Esc — press Esc again within 1s to hard-stop")
                 return
             if handoff.is_paused():
                 self._on_cancel_task_requested()
