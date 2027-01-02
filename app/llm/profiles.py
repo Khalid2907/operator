@@ -1,12 +1,21 @@
 from dataclasses import dataclass
 from typing import Any, Literal
 
-ProfileName = Literal["tool_call", "planning", "reasoning", "recovery", "vision", "conversational"]
+ProfileName = Literal[
+    "tool_call",
+    "voice_control",
+    "guide",
+    "planning",
+    "reasoning",
+    "recovery",
+    "vision",
+    "conversational",
+]
 
 
 @dataclass(frozen=True)
 class InferenceProfile:
-    """Tuned Ollama inference hyperparameters tailored for local 4B/9B models on 16GB M5."""
+    """Tuned Ollama inference hyperparameters tailored for local 2B/4B/9B models on 16GB M5."""
 
     name: ProfileName
     temperature: float
@@ -14,14 +23,18 @@ class InferenceProfile:
     repeat_penalty: float
     num_ctx: int
     think: bool = False
+    num_predict: int | None = None
 
     def to_ollama_options(self) -> dict[str, Any]:
-        return {
+        opts: dict[str, Any] = {
             "temperature": self.temperature,
             "top_p": self.top_p,
             "repeat_penalty": self.repeat_penalty,
             "num_ctx": self.num_ctx,
         }
+        if self.num_predict is not None:
+            opts["num_predict"] = self.num_predict
+        return opts
 
 
 # IMPORTANT (empirically verified on Ollama 0.40.26 + qwen3.5:4b):
@@ -36,6 +49,27 @@ PROFILES: dict[ProfileName, InferenceProfile] = {
         repeat_penalty=1.0,
         num_ctx=16384,
         think=False,
+    ),
+    # Low-latency SkyDive-style voice desktop control: tight deterministic tool selection
+    # + bounded output budget so spoken replies stay fast and crisp (1-2 sentences).
+    "voice_control": InferenceProfile(
+        name="voice_control",
+        temperature=0.08,
+        top_p=0.88,
+        repeat_penalty=1.0,
+        num_ctx=12288,
+        think=False,
+        num_predict=512,
+    ),
+    # SkyDive Guide mode: fast visual annotation + concise coaching without mutating clicks.
+    "guide": InferenceProfile(
+        name="guide",
+        temperature=0.15,
+        top_p=0.9,
+        repeat_penalty=1.0,
+        num_ctx=12288,
+        think=False,
+        num_predict=384,
     ),
     "planning": InferenceProfile(
         name="planning",
@@ -113,5 +147,6 @@ def get_profile(name: ProfileName, *, adaptive_think: bool = False) -> Inference
             repeat_penalty=base.repeat_penalty,
             num_ctx=base.num_ctx,
             think=True,
+            num_predict=base.num_predict,
         )
     return base

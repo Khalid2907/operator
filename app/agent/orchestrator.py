@@ -22,6 +22,7 @@ from app.agent.task_runtime import (
 from app.agent.trace import TraceRecorder
 from app.computer.handoff import HandoffController
 from app.computer.perception import PerceptionEngine
+from app.computer.prefetch import ScreenContextPrefetcher
 from app.computer.session_state import ComputerSessionState
 from app.computer.task_queue import ListResult, TaskList, split
 from app.computer.task_queue import report as task_list_report
@@ -39,6 +40,7 @@ from app.skills.loader import SkillRegistry
 from app.storage.database import TaskStore
 from app.tools.registry import ToolRegistry
 from app.tools.router import ToolRouter
+from app.voice.semantic_vad import is_guide_intent
 
 EventCallback = Callable[[dict[str, Any]], None]
 
@@ -236,6 +238,7 @@ class Orchestrator:
         session_state: ComputerSessionState | None = None,
         handoff: HandoffController | None = None,
         perception: PerceptionEngine | None = None,
+        prefetcher: ScreenContextPrefetcher | None = None,
         tool_router: ToolRouter | None = None,
         model_router: ModelRouter | None = None,
         provider: ModelProvider | None = None,
@@ -263,6 +266,7 @@ class Orchestrator:
         self.session_state = session_state or ComputerSessionState()
         self.handoff = handoff
         self.perception = perception
+        self.prefetcher = prefetcher
         self.tool_router = tool_router or ToolRouter(registry, max_tools=14)
         self.model_router = model_router
         self.provider = provider or provider_for_client(client, model_router=model_router)
@@ -347,15 +351,25 @@ class Orchestrator:
         profile_name: ProfileName,
         goal: str = "",
         stream_tokens: bool = False,
+        voice_origin: bool = False,
+        navigation_mode: str | None = None,
     ) -> dict[str, Any]:
         profile = get_profile(profile_name, adaptive_think=self.adaptive_think)
         if self.provider is not None:
             has_tools = bool(tools)
-            role = "recovery" if profile_name == "recovery" else (
-                self.model_router.classify_goal_role(goal, has_tools=has_tools)
-                if self.model_router is not None
-                else "tool_call"
-            )
+            if profile_name == "recovery":
+                role = "recovery"
+            elif profile_name == "guide" or navigation_mode == "guide":
+                role = "guide"
+            elif self.model_router is not None:
+                role = self.model_router.classify_goal_role(
+                    goal,
+                    has_tools=has_tools,
+                    voice_origin=voice_origin,
+                    navigation_mode=navigation_mode,
+                )
+            else:
+                role = "voice_control" if voice_origin else "tool_call"
             chosen_model = self._select_model(role, goal=goal, tools_attached=has_tools)
             token_cb = (
                 (lambda chunk: self._emit({"type": "token", "text": chunk}))
@@ -404,10 +418,10 @@ class Orchestrator:
         self.store.clear_checkpoint(int(cp["task_id"]))
         return self.run(resume_prompt)
 
-    def run_structured(self, goal: str) -> dict[str, Any]:
+    def run_structured(self, goal: str, *, voice_origin: bool = False) -> dict[str, Any]:
         """Run a goal and return both the human answer and structured runtime evidence."""
         self.last_task_list_result = None
-        answer = self.run(goal)
+        answer = self.run(goal, voice_origin=voice_origin)
         return {
             "goal": goal,
             "answer": answer,
@@ -418,7 +432,7 @@ class Orchestrator:
             "trace_summary": self.last_trace.summary() if self.last_trace is not None else None,
         }
 
-    def run(self, goal: str) -> str:
+    def run(self, goal: str, *, voice_origin: bool = False) -> str:
         """Execute a task, or a Freefall-style task list, with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER.
 
         A numbered/bulleted goal ("1. ...\n2. ...\nkeep going if one fails") is
@@ -439,7 +453,7 @@ class Orchestrator:
         if task_list is not None and len(task_list.items) >= 2:
             return self._run_task_list(goal, task_list)
 
-        return self._run_one(goal)
+        return self._run_one(goal, voice_origin=voice_origin)
 
     def _run_task_list(self, goal: str, task_list: TaskList) -> str:
         """Run each task of a Freefall task list in order, recording structured outcomes."""
@@ -518,13 +532,16 @@ class Orchestrator:
         )
         return summary_report
 
-    def _run_one(self, goal: str) -> str:
+    def _run_one(self, goal: str, *, voice_origin: bool = False) -> str:
         """Execute a single task with OBSERVE->PLAN->EXECUTE->VERIFY->RECOVER and checkpointing."""
         self._cancel_event.clear()
         started = time.perf_counter()
         trace = TraceRecorder(goal, redactor=self.redactor)
         self.last_trace = trace
         self._active_trace = trace
+        active_nav_mode = self.handoff.navigation_mode if self.handoff is not None else None
+        effective_guide = (active_nav_mode == "guide") or is_guide_intent(goal)
+        prefetch_hit = False
 
         def _elapsed_ms() -> int:
             return int((time.perf_counter() - started) * 1000)
@@ -588,6 +605,11 @@ class Orchestrator:
 
         self.last_task_graph = task_graph
 
+        if effective_guide:
+            for guide_tool in ("annotate_screen", "inspect_accessibility_tree", "ground_ui_target"):
+                if guide_tool in all_registered:
+                    extra_tools.add(guide_tool)
+
         routed_names = self.tool_router.route(
             goal,
             session_state=self.session_state,
@@ -609,46 +631,68 @@ class Orchestrator:
         if self.handoff is not None:
             self.handoff.begin_agent_control(goal)
 
-        # 2. Conditional live desktop observation: ONLY observe active window when desktop tools
-        #    are actually routed or the prompt references the screen/window (prevents 4B models
-        #    from trying to click Finder on pure filesystem tasks and cuts latency!).
+        # 2. Conditional live desktop observation: prefer speculative prefetcher (~0ms hit)
+        #    warmed during speech onset, falling back to direct PerceptionEngine lookup.
         live_screen_line = ""
         needs_screen_obs = bool(
-            self.perception is not None
+            (self.perception is not None or self.prefetcher is not None)
             and (
-                (set(routed_names) & _SCREEN_CONTROL_TOOLS)
+                effective_guide
+                or (set(routed_names) & _SCREEN_CONTROL_TOOLS)
                 or _DESKTOP_DEICTICS.search(goal)
             )
         )
-        if needs_screen_obs and self.perception is not None:
-            try:
-                front = self.perception.get_active_window()
-                behind = front.get("target_app_behind_rivo")
-                if front.get("is_rivo_self") and isinstance(behind, dict) and behind.get("app"):
-                    app_name = str(behind.get("app", ""))
-                    win_title = str(behind.get("title", ""))
-                    self.session_state.active_app = app_name
-                    if win_title:
-                        self.session_state.active_window_title = win_title
-                    win_part = f" | Window: {win_title}" if win_title else ""
-                    live_screen_line = (
-                        f"User desktop app behind Rivo HUD: App={app_name}{win_part} "
-                        "(do NOT focus Python/Rivo itself)"
-                    )
-                else:
-                    app_name = str((front.get("app") or {}).get("name", ""))
-                    win_title = str(front.get("window_title", ""))
-                    if app_name and app_name not in {"Rivo", "Python"}:
+        if needs_screen_obs:
+            prefetched = self.prefetcher.consume_fresh() if self.prefetcher is not None else None
+            if prefetched is not None and prefetched.active_app:
+                prefetch_hit = True
+                self.session_state.active_app = prefetched.active_app
+                if prefetched.window_title:
+                    self.session_state.active_window_title = prefetched.window_title
+                live_screen_line = prefetched.format_prompt_block()
+            elif self.perception is not None:
+                try:
+                    front = self.perception.get_active_window()
+                    behind = front.get("target_app_behind_rivo")
+                    if front.get("is_rivo_self") and isinstance(behind, dict) and behind.get("app"):
+                        app_name = str(behind.get("app", ""))
+                        win_title = str(behind.get("title", ""))
                         self.session_state.active_app = app_name
                         if win_title:
                             self.session_state.active_window_title = win_title
                         win_part = f" | Window: {win_title}" if win_title else ""
-                        live_screen_line = f"Live desktop focus right now: App={app_name}{win_part}"
-            except Exception:
-                pass
+                        live_screen_line = (
+                            f"User desktop app behind Rivo HUD: App={app_name}{win_part} "
+                            "(do NOT focus Python/Rivo itself)"
+                        )
+                    else:
+                        app_name = str((front.get("app") or {}).get("name", ""))
+                        win_title = str(front.get("window_title", ""))
+                        if app_name and app_name not in {"Rivo", "Python"}:
+                            self.session_state.active_app = app_name
+                            if win_title:
+                                self.session_state.active_window_title = win_title
+                            win_part = f" | Window: {win_title}" if win_title else ""
+                            live_screen_line = f"Live desktop focus right now: App={app_name}{win_part}"
+                except Exception:
+                    pass
 
         # 3. Single-System-Message Folding (optimal for Qwen 3.5 chat templates)
         system_sections: list[str] = [self.system_prompt]
+        if effective_guide:
+            system_sections.append(
+                "[ACTIVE NAVIGATION MODE: GUIDE]\n"
+                "Show and point only. Use inspect_accessibility_tree / ground_ui_target and annotate_screen "
+                "to highlight the target visually. NEVER click, type, scroll, or mutate the desktop."
+            )
+        elif active_nav_mode:
+            system_sections.append(f"[ACTIVE NAVIGATION MODE: {active_nav_mode.upper()}]")
+        if voice_origin:
+            system_sections.append(
+                "[VOICE INTERACTION]\n"
+                "The user spoke this request aloud. Keep the final answer concise (1-2 natural spoken sentences), "
+                "skip markdown tables/URLs/pixel coordinates, and state only verified outcomes."
+            )
         if self.personal_voice is not None:
             voice_ctx = self.personal_voice.format_style_context(goal)
             if voice_ctx:
@@ -836,6 +880,9 @@ class Orchestrator:
                 "all_verified": all_verified,
                 "recovery_attempts": recovery_attempts,
                 "task_graph_report": graph_report,
+                "voice_origin": voice_origin,
+                "prefetch_hit": prefetch_hit,
+                "navigation_mode": "guide" if effective_guide else (active_nav_mode or "background"),
                 "model": self.model_router.last_choice.model if self.model_router else self.client.model,
             }
             self.conversation.add_turn(
@@ -967,12 +1014,21 @@ class Orchestrator:
                     return _finalize_answer(stop_budget, status="budget_exceeded")
 
                 steps_used = step
-                profile_name: ProfileName = "recovery" if in_recovery else "tool_call"
+                if in_recovery:
+                    profile_name: ProfileName = "recovery"
+                elif effective_guide:
+                    profile_name = "guide"
+                elif voice_origin:
+                    profile_name = "voice_control"
+                else:
+                    profile_name = "tool_call"
                 reply = self._call_model(
                     messages,
                     tools=tools,
                     profile_name=profile_name,
                     goal=goal,
+                    voice_origin=voice_origin,
+                    navigation_mode="guide" if effective_guide else active_nav_mode,
                 )
 
                 metrics_dict = self.provider.last_metrics_dict() if self.provider is not None else None

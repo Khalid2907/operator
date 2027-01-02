@@ -19,6 +19,7 @@ from app.computer.handoff import HandoffController
 from app.computer.native import NativeBridge
 from app.computer.navigation_mode import NavigationController
 from app.computer.perception import PerceptionEngine
+from app.computer.prefetch import ScreenContextPrefetcher
 from app.computer.session_state import ComputerSessionState
 from app.fs.scope import FileScope
 from app.fs.transactions import TransactionStore
@@ -121,6 +122,7 @@ def build_runtime(
 
     native = NativeBridge()
     perception = PerceptionEngine(resolved_workspace, native=native, ollama_client=client)
+    prefetcher = ScreenContextPrefetcher(perception)
     desktop_ctrl = DesktopController(native=native)
     browser_ctrl = BrowserController(resolved_workspace, headless=True)
     fs_index = FilesystemIndex(db_path=resolved_db, authorized_roots=file_scope.roots)
@@ -208,6 +210,7 @@ def build_runtime(
         session_state=session_state,
         handoff=handoff,
         perception=perception,
+        prefetcher=prefetcher,
         tool_router=tool_router,
         model_router=model_router,
         conversation=conversation,
@@ -242,6 +245,7 @@ def build_runtime(
         "memory": memory,
         "kb": kb,
         "perception": perception,
+        "prefetcher": prefetcher,
         "desktop_ctrl": desktop_ctrl,
         "browser": browser_ctrl,
         "cua": cua,
