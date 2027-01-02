@@ -210,6 +210,7 @@ class CommandAddressingEngine:
         wake_matched: bool = False,
         wake_command: str = "",
         push_to_talk: bool = False,
+        approval_pending: bool = False,
         other_speaker_detected: bool = False,
         speaker_embedding: list[float] | None = None,
         verification: VerificationResult | None = None,
@@ -249,6 +250,38 @@ class CommandAddressingEngine:
                 )
             self.session.activate(user_command=cleaned, speaker_embedding=speaker_embedding, now=now)
             return AddressingDecision(True, 0.96, "wake_word_matched", cleaned, "wake_word", lang)
+
+        # 2b. Active approval prompt over desktop: accept concise spoken verdicts
+        # ("approve", "send", "yes", "allow task", "deny", "ابعته", "موافق") without
+        # forcing the user to repeat the wake word, while still honoring opt-in speaker verification.
+        if approval_pending:
+            if verification is not None and verification.status == "rejected":
+                return AddressingDecision(
+                    False,
+                    0.15,
+                    f"approval_rejected_by_speaker_verification ({verification.reason})",
+                    "",
+                    "ignored",
+                    lang,
+                )
+            if other_speaker_detected:
+                return AddressingDecision(
+                    False,
+                    0.15,
+                    "other_speaker_during_approval",
+                    "",
+                    "ignored",
+                    lang,
+                )
+            self.session.activate(user_command=cleaned or raw_clean, speaker_embedding=speaker_embedding, now=now)
+            return AddressingDecision(
+                True,
+                0.95,
+                "pending_approval_response",
+                cleaned or raw_clean,
+                "active_session",
+                lang,
+            )
 
         # 3. Push-to-talk-only mode ignores ambient audio completely
         if self.mode == "push_to_talk":

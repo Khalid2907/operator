@@ -26,7 +26,7 @@ from app.voice.addressing import (
     VoiceConversationSession,
 )
 from app.voice.bilingual import detect_language_profile, normalize_bilingual_transcript
-from app.voice.commands import classify_interruption, parse_voice_approval
+from app.voice.commands import classify_interruption, parse_voice_approval_intent
 from app.voice.longform import reconcile_overlap
 from app.voice.personality import VoicePersonality, VoicePersonalityStore
 from app.voice.semantic_vad import is_backchannel_filler, parse_navigation_mode_voice
@@ -37,6 +37,7 @@ from app.voice.wake import extract_wake_command, is_trivial_noise
 TurnAction = Literal[
     "executed",
     "approval_approved",
+    "approval_task_approved",
     "approval_denied",
     "approval_revised",
     "barge_in_cancelled",
@@ -48,11 +49,12 @@ TurnAction = Literal[
     "incomplete_ignored",
 ]
 
-# Explicit approval confirmations for consequential actions like sending an email.
+# Explicit approval confirmations for consequential actions like sending a message or email.
 _EXPLICIT_SEND_APPROVE_RE = re.compile(
-    r"^\s*(?:yes|yeah|yep|approve|approved|confirm|send(?:\s+it)?|go\s+ahead(?:\s+and\s+send(?:\s+it)?)?|"
-    r"looks\s+good(?:\s*,?\s*send(?:\s+it)?)?|proceed|do\s+it|"
-    r"ابعته|ابعتها|ارسله|موافق|ايوه\s+ابعته|تمام\s+ابعته|ماشي\s+ابعته|نعم)\s*[.!?؟]*$",
+    r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|approve|approved|allow|confirm|send(?:\s+it)?|"
+    r"go\s+ahead(?:\s+and\s+(?:send|do)(?:\s+it)?)?|"
+    r"looks\s+good(?:\s*,?\s*send(?:\s+it)?)?|proceed|do\s+it|click(?:\s+it)?|run(?:\s+it)?|"
+    r"ابعت|ابعته|ابعتها|ارسله|ارسلها|موافق|ايوه|ايوا|اه|ايوه\s+ابعته|تمام|تمام\s+ابعته|ماشي|ماشي\s+ابعته|نعم|يلا|نفذ)\s*[.!?؟]*$",
     re.IGNORECASE,
 )
 
@@ -71,10 +73,12 @@ class PendingApprovalSession:
     digest: str
     preview: dict[str, Any]
     draft_id: str = ""
+    allow_task_trust: bool = False
     status: Literal["pending", "approved", "denied"] = "pending"
     revision_count: int = 0
     invalidated_digests: list[str] = field(default_factory=list)
     on_approve: Callable[[str], Any] | None = None
+    on_approve_task: Callable[[str], Any] | None = None
     on_deny: Callable[[], Any] | None = None
     on_revise: Callable[[str, dict[str, Any]], tuple[dict[str, Any], str]] | None = None
 
@@ -218,7 +222,9 @@ class VoiceSessionCoordinator:
         preview: dict[str, Any],
         digest: str,
         draft_id: str = "",
+        allow_task_trust: bool = False,
         on_approve: Callable[[str], Any] | None = None,
+        on_approve_task: Callable[[str], Any] | None = None,
         on_deny: Callable[[], Any] | None = None,
         on_revise: Callable[[str, dict[str, Any]], tuple[dict[str, Any], str]] | None = None,
     ) -> PendingApprovalSession:
@@ -227,7 +233,9 @@ class VoiceSessionCoordinator:
             digest=digest,
             preview=dict(preview),
             draft_id=draft_id or str(preview.get("draft_id") or ""),
+            allow_task_trust=allow_task_trust,
             on_approve=on_approve,
+            on_approve_task=on_approve_task,
             on_deny=on_deny,
             on_revise=on_revise,
         )
@@ -531,8 +539,49 @@ class VoiceSessionCoordinator:
                 preview=dict(new_preview),
             )
 
-        # B. Explicit approval
-        if _EXPLICIT_SEND_APPROVE_RE.match(clean) or parse_voice_approval(clean) == "approve":
+        # B. Explicit approval (single step OR task-wide routine trust)
+        verdict = parse_voice_approval_intent(clean)
+        if verdict == "approve_task":
+            approved_digest = pending.digest
+            if pending.allow_task_trust and pending.on_approve_task is not None:
+                res = pending.on_approve_task(approved_digest)
+                result_text = res if isinstance(res, str) and res else "Approved for this task."
+                with self._lock:
+                    pending.status = "approved"
+                    self._pending_approval = None
+                self.fsm.transition("idle", "approval_task_approved")
+                return VoiceTurnOutcome(
+                    action="approval_task_approved",
+                    generation=generation,
+                    transcript=clean,
+                    language=language,
+                    reason="explicit_voice_task_approval",
+                    response=result_text,
+                    approval_digest=approved_digest,
+                    preview=dict(pending.preview),
+                )
+            # Hard-gated capability: approve ONLY this single action (never bypass future gates)
+            result_text = "Approved this action."
+            if pending.on_approve is not None:
+                res = pending.on_approve(approved_digest)
+                if isinstance(res, str) and res:
+                    result_text = res
+            with self._lock:
+                pending.status = "approved"
+                self._pending_approval = None
+            self.fsm.transition("idle", "approval_approved")
+            return VoiceTurnOutcome(
+                action="approval_approved",
+                generation=generation,
+                transcript=clean,
+                language=language,
+                reason="explicit_voice_approval_single_only",
+                response=result_text,
+                approval_digest=approved_digest,
+                preview=dict(pending.preview),
+            )
+
+        if _EXPLICIT_SEND_APPROVE_RE.match(clean) or verdict == "approve":
             approved_digest = pending.digest
             result_text = "Approved."
             if pending.on_approve is not None:
@@ -555,7 +604,7 @@ class VoiceSessionCoordinator:
             )
 
         # C. Explicit denial / cancellation
-        if parse_voice_approval(clean) == "deny" or classify_interruption(clean).kind == "cancel":
+        if verdict == "deny" or classify_interruption(clean).kind == "cancel":
             if pending.on_deny is not None:
                 pending.on_deny()
             with self._lock:

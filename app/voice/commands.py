@@ -23,6 +23,7 @@ from app.voice.bilingual import (
 from app.voice.freefall.utterance import is_stop as _freefall_is_stop
 
 ApprovalDecision = Literal["approve", "deny"]
+ApprovalVoiceIntent = Literal["approve", "approve_task", "deny", "unknown"]
 HandoffVoiceCommand = Literal["takeover", "resume", "cancel"]
 SoundCue = Literal["start", "end", "click", "handoff", "approve", "error"]
 InterruptionKind = Literal["cancel", "pause", "correction", "none"]
@@ -30,21 +31,91 @@ InterruptionKind = Literal["cancel", "pause", "correction", "none"]
 _APPROVE_WORDS = {
     "approve",
     "approved",
+    "approve it",
     "yes",
     "yeah",
     "yep",
+    "yup",
     "ok",
     "okay",
+    "sure",
+    "fine",
     "allow",
+    "allow it",
     "confirm",
+    "confirmed",
     "proceed",
     "do it",
     "go ahead",
+    "go",
+    "go for it",
+    "send",
+    "send it",
+    "yes send",
+    "yes send it",
+    "ok send",
+    "ok send it",
+    "click",
+    "click it",
+    "type it",
+    "press it",
+    "run it",
+    "continue",
+    "looks good",
     "موافق",
     "ايوه",
+    "ايوا",
+    "اه",
     "نعم",
     "تمام",
     "ماشي",
+    "يلا",
+    "ابعت",
+    "ابعته",
+    "ابعتها",
+    "ارسله",
+    "ارسلها",
+    "نفذ",
+    "نفذها",
+    "دوس",
+    "اضغط",
+    "اكتب",
+    "كمل",
+    "خلاص ابعت",
+    "اه ابعته",
+    "ايوه ابعته",
+    "تمام ابعته",
+}
+
+_APPROVE_TASK_PHRASES = {
+    "approve all",
+    "allow all",
+    "allow task",
+    "allow this task",
+    "approve task",
+    "approve this task",
+    "trust this task",
+    "approve for this task",
+    "allow for this task",
+    "approve all steps",
+    "allow all steps",
+    "allow all moves",
+    "always allow",
+    "auto approve",
+    "don't ask again",
+    "dont ask again",
+    "stop asking",
+    "just do it all",
+    "go ahead with all",
+    "وافق على الكل",
+    "وافق علي الكل",
+    "موافق على الكل",
+    "موافق علي الكل",
+    "اسمح بالكل",
+    "كمل لوحدك",
+    "متسالش تاني",
+    "ما تسالش تاني",
+    "ابعت وكمل",
 }
 
 _DENY_WORDS = {
@@ -52,6 +123,7 @@ _DENY_WORDS = {
     "denied",
     "no",
     "nope",
+    "nah",
     "cancel",
     "reject",
     "decline",
@@ -59,12 +131,26 @@ _DENY_WORDS = {
     "abort",
     "dont",
     "don't",
+    "don't send",
+    "dont send",
+    "never mind",
+    "skip",
     "لا",
     "الغاء",
+    "الغي",
     "ارفض",
     "توقف",
+    "وقف",
     "بلاش",
+    "متبعتش",
+    "ما تبعتش",
+    "متعملش",
 }
+
+_APPROVAL_REVISION_GUARD_RE = re.compile(
+    r"\b(?:but|instead|change|edit|revise|shorter|longer|rewrite|add|mention|remove|replace|خليه|غير|عدل|بدل)\b",
+    re.IGNORECASE,
+)
 
 # Whole-utterance pure cancel / stop commands (English + Egyptian Arabic + MSA)
 _PURE_CANCEL_PHRASES = {
@@ -268,21 +354,52 @@ def classify_interruption(text: str) -> InterruptionResult:
     return InterruptionResult("none")
 
 
+def detect_task_approval_command(text: str) -> bool:
+    """Detect spoken task-wide approval ('approve all', 'allow this task', 'وافق على الكل')."""
+    norm = _normalize(text)
+    if not norm or len(norm.split()) > 8:
+        return False
+    if _APPROVAL_REVISION_GUARD_RE.search(norm):
+        return False
+    stripped = re.sub(r"^(?:(?:hey|ok|okay|please|rivo|ريفو|يا\s+ريفو)\s+)+", "", norm).strip()
+    if stripped in _APPROVE_TASK_PHRASES:
+        return True
+    return any(phrase in stripped for phrase in _APPROVE_TASK_PHRASES)
+
+
 def detect_approval_command(text: str) -> ApprovalDecision | None:
     """Interpret short spoken approval/denial utterances (English & Egyptian Arabic)."""
     norm = _normalize(text)
-    if not norm or len(norm.split()) > 5:
+    if not norm or len(norm.split()) > 6:
         return None
-    if norm in _APPROVE_WORDS:
+    if _APPROVAL_REVISION_GUARD_RE.search(norm):
+        return None
+    stripped = re.sub(r"^(?:(?:hey|ok|okay|please|rivo|ريفو|يا\s+ريفو)\s+)+", "", norm).strip()
+    if stripped in _APPROVE_WORDS or stripped in _APPROVE_TASK_PHRASES:
         return "approve"
-    if norm in _DENY_WORDS:
+    if stripped in _DENY_WORDS:
         return "deny"
-    words = set(norm.split())
-    if words & {"approve", "approved", "allow", "confirm", "yes", "yeah", "ok", "okay", "proceed", "موافق", "نعم", "تمام", "ماشي"}:
+    words = set(stripped.split())
+    if words & {
+        "deny", "denied", "reject", "cancel", "abort", "no", "nope", "nah", "stop", "dont", "don't",
+        "ارفض", "لا", "بلاش", "الغي", "الغاء", "متبعتش",
+    }:
+        return "deny"
+    if words & {
+        "approve", "approved", "allow", "confirm", "yes", "yeah", "yep", "yup", "ok", "okay", "sure",
+        "proceed", "send", "go", "click", "run",
+        "موافق", "نعم", "تمام", "ماشي", "ايوه", "ايوا", "اه", "يلا", "ابعت", "ابعته", "ابعتها", "ارسله", "نفذ",
+    }:
         return "approve"
-    if words & {"deny", "denied", "reject", "cancel", "abort", "no", "nope", "stop", "ارفض", "لا", "بلاش"}:
-        return "deny"
     return None
+
+
+def parse_voice_approval_intent(text: str) -> ApprovalVoiceIntent:
+    """Distinguish single-step approve, task-wide approve, deny, or unknown."""
+    if detect_task_approval_command(text):
+        return "approve_task"
+    verdict = detect_approval_command(text)
+    return verdict if verdict is not None else "unknown"
 
 
 def detect_stop_command(text: str) -> bool:

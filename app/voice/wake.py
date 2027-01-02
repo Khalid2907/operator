@@ -36,7 +36,7 @@ from app.voice.addressing import (
 from app.voice.asr import AppleSpeechFileBackend, HybridASREngine
 from app.voice.audio_pipeline import read_wav_pcm16
 from app.voice.bilingual import LanguageMode, normalize_bilingual_transcript
-from app.voice.commands import classify_interruption, detect_approval_command
+from app.voice.commands import classify_interruption, parse_voice_approval_intent
 from app.voice.freefall.early import EarlyTranscriber
 from app.voice.freefall.utterance import clean_transcript, heard_speech
 from app.voice.speaker import (
@@ -238,6 +238,8 @@ class WakeWordDaemon:
         self._paused = False
         self._mode: VoiceListenMode = initial_mode
         self._pre_barge_mode: VoiceListenMode = initial_mode
+        self._pre_approval_mode: VoiceListenMode | None = None
+        self._approval_pending: bool = False
         self._paused_ack = threading.Event()
         self._proc: subprocess.Popen[str] | None = None
         self._thread: threading.Thread | None = None
@@ -305,6 +307,25 @@ class WakeWordDaemon:
             if self._mode != "barge_in":
                 self._pre_barge_mode = self._mode
         self.set_mode("barge_in")
+
+    def set_approval_listening(self, active: bool) -> None:
+        """Arm hands-free open listening during an on-screen approval prompt without requiring wake word."""
+        restore: VoiceListenMode | None = None
+        with self._lock:
+            if active:
+                if not self._approval_pending:
+                    self._pre_approval_mode = self._mode if self._mode != "barge_in" else self._pre_barge_mode
+                self._approval_pending = True
+            else:
+                self._approval_pending = False
+                restore = self._pre_approval_mode
+                self._pre_approval_mode = None
+        if active:
+            self.session.activate(user_command="approval prompt")
+            self.set_mode("open")
+            self.resume()
+        elif restore is not None:
+            self.set_mode(restore)
 
     def exit_barge_in_mode(self) -> None:
         if not self.barge_in_enabled:
@@ -545,6 +566,7 @@ class WakeWordDaemon:
             wake_matched=wake_matched,
             wake_command=wake_cmd,
             push_to_talk=push_to_talk,
+            approval_pending=self._approval_pending,
             other_speaker_detected=other_speaker,
             speaker_embedding=emb,
             verification=verif,
@@ -668,7 +690,7 @@ class WakeWordDaemon:
                         if self._echo_checker is not None and self._echo_checker(ev.text):
                             continue
                         intr = classify_interruption(ev.text)
-                        approval_hit = detect_approval_command(ev.text)
+                        approval_hit = parse_voice_approval_intent(ev.text) != "unknown"
                         wake_hit = extract_wake_command(
                             ev.text,
                             require_prefix=False,
@@ -678,7 +700,7 @@ class WakeWordDaemon:
                         if (
                             intr.kind != "none"
                             or wake_hit is not None
-                            or approval_hit is not None
+                            or approval_hit
                         ) and self._on_barge_in is not None:
                             self._on_barge_in(ev.text)
                     elif ev.type in {"utterance", "wake"}:
