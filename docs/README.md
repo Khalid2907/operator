@@ -10,6 +10,7 @@ Documentation is organized by purpose:
 - [Email & Calendar Integration](architecture/RIVO_EMAIL_INTEGRATION.md)
 - [Model Routing](architecture/RIVO_MODEL_ROUTING.md)
 - [Voice Architecture](architecture/RIVO_VOICE_ARCHITECTURE.md)
+- [SkyDive Voice Control Research & Architecture](architecture/RIVO_SKYDIVE_VOICE_RESEARCH.md)
 - [Memory Integration](architecture/RIVO_MEMORY_INTEGRATION.md)
 - [Product Design System](architecture/RIVO_PRODUCT_DESIGN_SYSTEM.md)
 - [Security & Permissions](architecture/RIVO_SECURITY_AND_PERMISSIONS.md)
